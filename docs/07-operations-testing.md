@@ -356,8 +356,8 @@ instructor, course, nodes and quiz, so it does not depend on the demo seed.
 reads the Surefire XML and fails if the class is missing, skipped, or reports fewer
 than ten tests. A green CI backend job means the PostgreSQL suite really ran.
 
-At the time of writing the backend suite is **232 tests across 27 test classes**
-(unit plus PostgreSQL, 68 of them skipped locally because `IT_DB_URL` is unset). It
+At the time of writing the backend suite is **243 tests across 30 test classes**
+(unit plus PostgreSQL, 69 of them skipped locally because `IT_DB_URL` is unset). It
 covers grading, gamification arithmetic, deadline resolution, viva parsing and
 concurrency, quotas, telemetry, media storage, auth, admin rules, announcement
 visibility, course-material mapping and the VerityAI HTTP client, and the end-to-end
@@ -374,7 +374,7 @@ npx vitest run src/services/deadlines.test.js
 
 Vitest runs in jsdom. Playwright owns `e2e/`, and `vite.config.js` excludes that folder
 from Vitest so the two runners never collect each other's specs. At the time of
-writing there are **55 unit tests**. They cover the change-password dialog, the
+writing there are **56 unit tests**. They cover the change-password dialog, the
 verification banner, formatted text escaping, the deadline panel, MCQ selection, the
 quiz editor's JSON round-trip, dialog focus, deadline helpers, media URL detection,
 CSV quoting, the verification page and the course-materials page.

@@ -133,7 +133,7 @@ jobs:
         working-directory: questlearn-backend
       - name: Start the API on :8091
         run: |
-          nohup java -jar questlearn-backend/target/questlearn-1.0.0.jar --server.port=8091 > api-e2e.log 2>&1 &
+          SPRING_PROFILES_ACTIVE=e2e nohup java -jar questlearn-backend/target/questlearn-1.0.0.jar --server.port=8091 > api-e2e.log 2>&1 &
           for attempt in $(seq 1 60); do
             if curl -sf http://localhost:8091/actuator/health > /dev/null; then
               echo "API ready after ${attempt} attempts."

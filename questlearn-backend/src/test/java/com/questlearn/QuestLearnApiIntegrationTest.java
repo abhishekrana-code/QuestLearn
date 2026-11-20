@@ -392,6 +392,17 @@ class QuestLearnApiIntegrationTest {
         mvc.perform(get("/api/v1/auth/me")).andExpect(status().isUnauthorized());
     }
 
+    @Test
+    void actuatorInfoTellsTheBrowserSuiteThatMailIsLogOnly() throws Exception {
+        String adminToken = login("admin@it.test");
+
+        mvc.perform(get("/actuator/info")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mail.deliveryConfigured").value(false))
+                .andExpect(jsonPath("$.mail.testRecipientsBlocked").value(true));
+    }
+
     // ------------------------------------------------------------- progression
 
     @Test

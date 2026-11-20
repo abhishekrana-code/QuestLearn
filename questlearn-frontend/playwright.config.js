@@ -7,9 +7,13 @@ import { defineConfig, devices } from '@playwright/test';
  * jar, and a config file is the wrong place to hide that. `npm run test:e2e`
  * expects the API on :8091 and the dev server on :5180 (the spec checks the API and
  * fails with a plain message if it is missing). In CI the workflow starts both.</p>
+ *
+ * <p>`global-setup.js` asks the backend whether it could send real email and aborts
+ * before any account is created if it could. See docs/07-operations-testing.md.</p>
  */
 export default defineConfig({
   testDir: './e2e',
+  globalSetup: './e2e/global-setup.js',
   // One worker: the spec registers an account and mutates shared demo courses.
   fullyParallel: false,
   workers: 1,

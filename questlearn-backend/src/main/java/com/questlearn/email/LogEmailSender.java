@@ -16,15 +16,25 @@ public class LogEmailSender implements EmailSender {
 
     @Override
     public void send(EmailMessage message) {
+        write(message, "no provider configured",
+                "Set RESEND_API_KEY (or MAIL_HOST) to deliver this by email.");
+    }
+
+    /**
+     * Writes a message that must not leave the process. Used by the fallback and by
+     * {@code MailService} when the recipient is a reserved test address, so the link
+     * is still available to a developer without Gmail bouncing a real delivery.
+     */
+    public static void write(EmailMessage message, String reason, String hint) {
         log.warn("""
 
-                ---------- email not sent: no provider configured ----------
+                ---------- email not sent: {} ----------
                 to:      {}
                 subject: {}
                 {}
                 -------------------------------------------------------------
-                Set RESEND_API_KEY (or MAIL_HOST) to deliver this by email.
-                """, message.to(), message.subject(), message.text());
+                {}
+                """, reason, message.to(), message.subject(), message.text(), hint);
     }
 
     @Override

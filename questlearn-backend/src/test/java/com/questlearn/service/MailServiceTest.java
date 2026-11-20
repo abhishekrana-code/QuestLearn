@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -22,8 +23,11 @@ import static org.mockito.Mockito.when;
 class MailServiceTest {
 
     private final EmailSender sender = mock(EmailSender.class);
+    /** Transport tests use a real-looking address, so the fixture guard is off. */
     private final MailService service =
-            new MailService(sender, "no-reply@questlearn.dev", "http://localhost:5173");
+            new MailService(sender, "no-reply@questlearn.dev", "http://localhost:5173", false);
+    private final MailService guarded =
+            new MailService(sender, "no-reply@questlearn.dev", "http://localhost:5173", true);
 
     @Test
     void aDnsFailureIsRetriedOnceAndCanStillDeliver() {
@@ -76,15 +80,38 @@ class MailServiceTest {
         verify(sender, times(1)).send(any());
     }
 
+    @Test
+    void aReservedTestRecipientIsLoggedInsteadOfSent() {
+        when(sender.isDeliveryConfigured()).thenReturn(true);
+
+        assertTrue(guarded.sendEmailVerification(user(), "raw-token", Duration.ofHours(48)));
+
+        verify(sender, never()).send(any());
+    }
+
+    @Test
+    void aRealRecipientStillUsesTheConfiguredTransport() {
+        when(sender.isDeliveryConfigured()).thenReturn(true);
+
+        assertTrue(guarded.sendEmailVerification(
+                user("learner@gmail.com"), "raw-token", Duration.ofHours(48)));
+
+        verify(sender, times(1)).send(any());
+    }
+
     private static EmailSender.EmailDeliveryException transientFailure(Throwable cause) {
         return new EmailSender.EmailDeliveryException("SMTP could not deliver: " + cause.getMessage(), cause);
     }
 
     private static User user() {
+        return user("verify@questlearn.dev");
+    }
+
+    private static User user(String email) {
         return User.builder()
                 .id(7L)
                 .name("Verify Me")
-                .email("verify@questlearn.dev")
+                .email(email)
                 .passwordHash("hash")
                 .role(Role.STUDENT)
                 .totalXp(0)

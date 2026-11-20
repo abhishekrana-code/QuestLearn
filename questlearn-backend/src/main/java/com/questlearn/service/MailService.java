@@ -3,6 +3,7 @@ package com.questlearn.service;
 import com.questlearn.dto.DeadlineDigestItem;
 import com.questlearn.email.EmailMessage;
 import com.questlearn.email.EmailSender;
+import com.questlearn.email.LogEmailSender;
 import com.questlearn.model.User;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +17,8 @@ import java.time.Duration;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * The one place that writes and sends QuestLearn's transactional email.
@@ -29,6 +32,12 @@ import java.util.List;
  * connect/read timed out — is retried once after a short pause, so a brief network
  * hiccup does not lose the link. An unconfigured deployment writes the message to
  * the server log instead.</p>
+ *
+ * <p>Messages to reserved test domains (the project's {@code questlearn.dev}, the
+ * RFC 2606 examples and the {@code .test}/{@code .invalid} suffixes) are written to
+ * the log rather than handed to a real transport. Those addresses cannot receive
+ * mail, so sending them only produces bounces; a genuine learner's domain is never
+ * matched. {@code EMAIL_BLOCK_TEST_RECIPIENTS=false} is the deliberate override.</p>
  */
 @Service
 public class MailService {
@@ -43,16 +52,29 @@ public class MailService {
     private static final int MAX_ATTEMPTS = 2;
     private static final long RETRY_PAUSE_MS = 500;
 
+    /**
+     * Domains the project uses for fixtures and examples. They either do not exist
+     * in DNS or are reserved by RFC 2606/6761, so a send can only produce a bounce.
+     * Genuine learners use a real domain and are unaffected.
+     */
+    private static final Set<String> NON_DELIVERABLE_DOMAINS = Set.of(
+            "questlearn.dev", "example.com", "example.net", "example.org", "localhost");
+    private static final List<String> NON_DELIVERABLE_SUFFIXES = List.of(
+            ".test", ".invalid", ".localhost", ".example", ".local");
+
     private final EmailSender sender;
     private final String fromAddress;
     private final String appBaseUrl;
+    private final boolean blockTestRecipients;
 
     public MailService(EmailSender sender,
                        @Value("${questlearn.email.from:no-reply@questlearn.dev}") String fromAddress,
-                       @Value("${questlearn.auth.app-base-url:http://localhost:5173}") String appBaseUrl) {
+                       @Value("${questlearn.auth.app-base-url:http://localhost:5173}") String appBaseUrl,
+                       @Value("${questlearn.email.block-test-recipients:true}") boolean blockTestRecipients) {
         this.sender = sender;
         this.fromAddress = fromAddress;
         this.appBaseUrl = appBaseUrl.replaceAll("/+$", "");
+        this.blockTestRecipients = blockTestRecipients;
     }
 
     public boolean isDeliveryConfigured() {
@@ -166,6 +188,17 @@ public class MailService {
 
     private boolean sendQuietly(User user, String subject, String text, String html) {
         EmailMessage message = new EmailMessage(fromAddress, user.getEmail(), subject, text, html);
+
+        // A fixture address cannot receive mail. Log it instead of handing it to
+        // SMTP/Resend, which would only bounce and spend sender reputation.
+        if (blockTestRecipients && isNonDeliverable(user.getEmail())) {
+            LogEmailSender.write(message, "test recipient",
+                    "Blocked by questlearn.email.block-test-recipients because "
+                            + user.getEmail() + " cannot receive mail. "
+                            + "Set EMAIL_BLOCK_TEST_RECIPIENTS=false only for a real address.");
+            return true;
+        }
+
         RuntimeException failure = null;
 
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -203,6 +236,23 @@ public class MailService {
             Thread.currentThread().interrupt();
             return false;
         }
+    }
+
+    /**
+     * True for the project's fixture domains and the RFC 2606/6761 reserved names.
+     * Kept deliberately small: a school's real domain must never be guessed at.
+     */
+    private static boolean isNonDeliverable(String email) {
+        if (email == null) {
+            return false;
+        }
+        int at = email.lastIndexOf('@');
+        if (at < 0 || at == email.length() - 1) {
+            return false;
+        }
+        String domain = email.substring(at + 1).trim().toLowerCase(Locale.ROOT);
+        return NON_DELIVERABLE_DOMAINS.contains(domain)
+                || NON_DELIVERABLE_SUFFIXES.stream().anyMatch(domain::endsWith);
     }
 
     /**
