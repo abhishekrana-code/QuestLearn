@@ -181,7 +181,7 @@ dangerous ones mandatory. The keys worth knowing:
 | Registration | `INSTRUCTOR_INVITE_CODE`, `STUDENT_INVITE_CODE`, `REQUIRE_STUDENT_CODE` | Instructor sign-up is disabled when its code is blank. Student sign-up is open locally and gated in `prod`. |
 | Demo accounts | `DEMO_PASSWORD` | With a value, the five seeded accounts are rewritten to it on each start. Without one, a fresh database gets a random password printed once; an existing database is left alone. |
 | App links | `APP_BASE_URL` | `http://localhost:5173`; the origin used inside emailed links. |
-| Mail transport | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `MAIL_*`, `MAIL_FROM` | `auto`: Resend when a key is set, SMTP when `MAIL_HOST` is set, otherwise the server log. |
+| Mail transport | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `MAIL_*`, `MAIL_FROM`, `EMAIL_ALLOW_REAL_DELIVERY`, `EMAIL_BLOCK_TEST_RECIPIENTS` | `auto`: Resend when a key is set, SMTP when `MAIL_HOST` is set, otherwise the server log. The test profiles always log, and refuse an explicit `smtp`/`resend` unless real delivery is opted into; messages to reserved test addresses are logged rather than sent. |
 | Reset / verification | `RESET_TOKEN_MINUTES`, `RESET_MAX_PER_HOUR`, `VERIFICATION_TOKEN_HOURS`, `VERIFICATION_MAX_PER_HOUR` | 30 minutes / 3 per hour, 48 hours / 3 per hour. |
 | Reminders | `NOTIFICATIONS_ENABLED`, `NOTIFICATIONS_CRON`, `NOTIFICATIONS_DUE_SOON_DAYS`, `NOTIFICATIONS_RETENTION_DAYS` | Off; 07:00 UTC; a 7-day due-soon window; 120-day ledger retention. |
 | Login throttle | `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES` | 5 failures, 15-minute lock. In memory. |
@@ -391,7 +391,10 @@ npm run test:e2e
 
 Prerequisites:
 
-- the backend on `:8091`, healthy, with the demo seed;
+- the backend on `:8091`, healthy, with the demo seed. Start it with
+  `SPRING_PROFILES_ACTIVE=e2e` so mail goes to the log: the suite's global setup
+  signs in as the admin, reads `/actuator/info`, and aborts before any spec runs
+  when the backend can send real email with the test-recipient guard off;
 - `DEMO_PASSWORD` available. The specs prefer the environment variable and otherwise
   read the repository-root `.env`; they never print the value.
 - port 5180 free, or an existing preview/dev server that `reuseExistingServer` can
@@ -456,6 +459,10 @@ That value is not a production secret and is not used by the local demo.
 `X-Request-Id`, in the logging MDC and in error bodies. A support report that quotes
 the id can be matched to the exact log lines for that request, including the final
 status and duration.
+
+`GET /actuator/info` (admin only) carries `mail.deliveryConfigured` and
+`mail.testRecipientsBlocked` from `MailInfoContributor`. A log-only deployment
+reports `false` and `true`, which is the pair the browser suite's preflight accepts.
 
 ### Telemetry
 

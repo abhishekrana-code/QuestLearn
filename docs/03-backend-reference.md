@@ -88,7 +88,14 @@ Creates the first administrator on a production deployment.
 | Function | What it does |
 | --- | --- |
 | `emailSender(...)` | Chooses the delivery adapter: explicit `resend`/`smtp`/`log`, or `auto` → Resend if a key exists → SMTP if a host exists → log. |
-| `resendClientBuilder()` | Builds a `RestClient` pointed at the Resend base URL. |
+| | Under `test`, `it` or `e2e`, `auto` returns the log adapter and an explicit `smtp`/`resend` throws unless `EMAIL_ALLOW_REAL_DELIVERY=true`. |
+| `resendClientBuilder()` | Builds a `RestClient` pointed at the Resend base URL, with a 5 s connect and 10 s read timeout so a slow provider cannot hold a registration open. |
+
+### `MailInfoContributor implements InfoContributor`
+
+| Function | What it does |
+| --- | --- |
+| `contribute(Info.Builder)` | Adds `mail.deliveryConfigured` and `mail.testRecipientsBlocked` to `/actuator/info`; no address, key or provider payload. |
 
 ### `MediaStoreConfig`
 
@@ -690,8 +697,14 @@ The HTTP boundary to the separate VerityAI service.
 | `sendQuietly(user, subject, text, html)` | Attempts delivery up to twice with a short pause on transient failures; logs but never throws; returns false on failure. |
 | `pauseBeforeRetry()` | Interruptible 500 ms pause. |
 | `isTransient(Throwable)` | Network/timeout failures retry; authentication and provider rejections do not. |
+| `isNonDeliverable(String)` | True for `questlearn.dev`, the RFC 2606 examples, `localhost`, and the `.test`/`.invalid`/`.localhost`/`.example`/`.local` suffixes. |
 | `htmlLink(user, link, label, note)` | Shared HTML button. |
 | `escape(String)` | HTML-escapes user content. |
+
+A message to a reserved address is written by `LogEmailSender.write` with the reason
+instead of being handed to SMTP or Resend, while `EMAIL_BLOCK_TEST_RECIPIENTS` is
+true (the default). The check runs before any transport call, so fixture addresses
+never bounce and never spend sender reputation.
 
 ### `ErrorLogService`
 

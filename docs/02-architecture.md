@@ -275,8 +275,19 @@ operator-facing switches. Secret values are intentionally omitted.
 | `RESEND_API_KEY` | secret | Resend API key. |
 | `RESET_MAX_PER_HOUR` | `3` | Per-email reset requests per rolling hour. |
 | `VERIFICATION_MAX_PER_HOUR` | `3` | Per-email verification resends per hour. |
+| `EMAIL_ALLOW_REAL_DELIVERY` | `false` | Lets a test profile use SMTP or Resend; without it an explicit `smtp`/`resend` choice fails startup. |
+| `EMAIL_BLOCK_TEST_RECIPIENTS` | `true` | Logs messages to `questlearn.dev`, the RFC 2606 examples and the `.test`/`.invalid` addresses instead of sending them. |
 
 Token lifetimes are 30 minutes (reset) and 48 hours (verification).
+
+The test profiles fail closed. Under `test`, `it` or `e2e`, `auto` always means the
+log transport, and an explicit `smtp` or `resend` stops startup unless
+`EMAIL_ALLOW_REAL_DELIVERY=true`, so real credentials in a developer's `.env`
+cannot turn a test run into outbound mail. The log line carries the whole message,
+link included, at `WARN`, because on a demo machine that is how a reset link reaches
+a human. `MailInfoContributor` reports `mail.deliveryConfigured` and
+`mail.testRecipientsBlocked` on `/actuator/info`, so an operator, or the browser
+suite's preflight, can see whether mail can leave the process.
 
 ### AI
 
