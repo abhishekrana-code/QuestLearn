@@ -18,7 +18,11 @@ async function signIn(page, email) {
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(demoPassword());
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page).not.toHaveURL(/\/login/);
+  // Login navigates to "/" and HomeRoute replaces that with the role's home.
+  // Clicking the menu during that second navigation lets the route-change reset
+  // close it again, so wait for the dashboard itself, not just "not /login".
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.getByRole('heading', { name: /Good to see you/ })).toBeVisible();
 }
 
 test('the close button in the mobile menu actually closes it', async ({ page }) => {

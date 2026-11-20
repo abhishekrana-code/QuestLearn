@@ -776,7 +776,7 @@ cd questlearn-frontend && npm run build
 
 ### Browser suite (Playwright)
 
-Thirteen browser tests across five specs drive the loops a real learner, teacher and
+Twenty-three browser tests across six specs drive the loops a real learner, teacher and
 administrator go through against the running API:
 
 1. **`smoke.spec.js`** — a fresh account joins a course, clears the first node, and
@@ -791,6 +791,9 @@ administrator go through against the running API:
    logins are named, and the accessibility page only claims what the forms do.
 5. **`mobile-nav.spec.js`** — the mobile menu closes on its own button and on an
    outside tap.
+6. **`announcements.spec.js`** — a posted note reaches the learner banner, class and
+   course visibility stay separate, unread counts clear on read, and the studio
+   receipts panel lists who has read a note.
 
 ```bash
 # Needs the backend on :8091 (the specs check and say so if it is missing).
