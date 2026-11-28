@@ -2,8 +2,9 @@
 #
 # Answers, before someone opens the public URL in front of an audience: is this
 # machine on mains power, is the backend healthy, is the preview serving the
-# built app, does the preview reach the API, is the Funnel answering, and can a
-# real account sign in through the public URL?
+# built app, does the preview reach the API, is the Funnel answering, can a
+# real account sign in through the public URL, and, when the deployment has
+# course materials switched on, is VerityAI reachable?
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\questlearn-preflight.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\questlearn-preflight.ps1 -DryRun
@@ -29,6 +30,10 @@
 # QUESTLEARN_PASSWORD is unset, DEMO_PASSWORD is read through questlearn-common,
 # from the gitignored questlearn-backend\.env that the seeder also uses. Nothing
 # here prints a password, a token, a cookie or a login response body.
+#
+# Course materials are checked only when VERITY_ENABLED is true. VERITY_BASE_URL,
+# VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD come from the environment or
+# the same .env files the backend imports, and are never printed either.
 #
 # Nothing is started unless -StartIfDown is given, and even then the existing
 # questlearn-up.ps1 does the work: this script only checks. It is safe to run as
@@ -73,6 +78,28 @@ function Resolve-IntSetting {
     $text = [Environment]::GetEnvironmentVariable($EnvName)
     $parsed = 0
     if ($text -and [int]::TryParse($text, [ref]$parsed) -and $parsed -gt 0) { return $parsed }
+    return $Default
+}
+
+# Environment first, then the two .env files the backend imports. Spring processes
+# spring.config.import locations in order and a later import overrides an earlier
+# one, so the repository root .env wins over the backend one, and a real
+# environment variable wins over both. The preflight mirrors that order so it
+# checks the VerityAI values the backend will actually use.
+function Get-ConfigSetting {
+    param([string]$Name, [string]$Default = '')
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if ($value) { return $value }
+    $root = Split-Path -Parent $PSScriptRoot
+    foreach ($path in @((Join-Path $root '.env'), (Join-Path $root 'questlearn-backend\.env'))) {
+        if (-not (Test-Path $path)) { continue }
+        try {
+            $config = Read-DotEnv $path
+            if ($config.ContainsKey($Name) -and $config[$Name]) { return [string]$config[$Name] }
+        } catch {
+            # An unreadable .env is the backend's problem to report, not the probe's.
+        }
+    }
     return $Default
 }
 
@@ -311,6 +338,7 @@ function Invoke-Probe {
             Kind       = 'ok'
             Detail     = ''
             Content    = [string]$content
+            Headers    = $response.Headers
             Attempts   = 1
         }
     } catch {
@@ -500,9 +528,9 @@ if (-not $ac.OnAc) {
 }
 Complete-Check 'AC Power' 'PASS' $ac.Detail
 
-# B to F run inside one try/finally so the execution-state request is released
-# on success, on a failed check, and on an exception. Ctrl+C reaches the finally
-# as a pipeline stop; a killed process cannot run it, but Windows drops a
+# The checks below run inside one try/finally so the execution-state request is
+# released on success, on a failed check, and on an exception. Ctrl+C reaches the
+# finally as a pipeline stop; a killed process cannot run it, but Windows drops a
 # thread's request when the thread ends.
 $keepAwakeHeld = $false
 $backendMs = $null
@@ -618,6 +646,48 @@ try {
         $auth = Test-PublicLogin -Email $email -Password $password
         Complete-Check 'Authentication Verification' $auth.Status $auth.Detail
     }
+
+    # F. Course materials, only when the deployment has them switched on. An
+    # unauthenticated CSRF request proves DNS, the TLS name, the certificate and
+    # that the service answers, without spending the service account's one live
+    # session or sending its password. It cannot prove the password: that needs a
+    # login, which would invalidate the running backend's session, so only empty
+    # credentials are caught here and a wrong password waits for the first upload.
+    Write-Step 'Course materials (VerityAI)'
+    $verityEnabled = ((Get-ConfigSetting 'VERITY_ENABLED' 'false')).Trim().ToLowerInvariant() -eq 'true'
+    if (-not $verityEnabled) {
+        Complete-Check 'VerityAI Reachability' 'SKIPPED' 'VERITY_ENABLED is not true, so course materials are off'
+    } else {
+        $problem = ''
+        $verityBase = Get-ConfigSetting 'VERITY_BASE_URL' 'http://localhost:8080/api/v1'
+        if (-not (Get-ConfigSetting 'VERITY_SERVICE_EMAIL') -or -not (Get-ConfigSetting 'VERITY_SERVICE_PASSWORD')) {
+            $problem = 'VERITY_ENABLED is true but VERITY_SERVICE_EMAIL or VERITY_SERVICE_PASSWORD is empty, so every action would answer 503'
+        } else {
+            try { $verityBase = Resolve-HttpUrl $verityBase 'VERITY_BASE_URL' }
+            catch { $problem = $_.Exception.Message }
+        }
+        if ($problem) {
+            Complete-Check 'VerityAI Reachability' 'FAIL' $problem
+        } else {
+            $csrfUrl = Join-Url $verityBase '/auth/csrf'
+            $verityCheck = {
+                param($probe)
+                $token = $null
+                try { $token = ($probe.Content | ConvertFrom-Json).token } catch { $token = $null }
+                if (-not $token) { return 'the CSRF endpoint answered without a token' }
+                if (-not (@($probe.Headers['Set-Cookie']) -match 'XSRF-TOKEN=')) {
+                    return 'the CSRF endpoint did not set an XSRF-TOKEN cookie'
+                }
+                return ''
+            }
+            $verity = Invoke-ProbeWithRetry -Uri $csrfUrl -Label 'verityai' -Validate $verityCheck
+            if ($verity.Ok) {
+                Complete-Check 'VerityAI Reachability' 'PASS' ("CSRF handshake in {0} ms at {1}" -f $verity.Ms, $verityBase)
+            } else {
+                Complete-Check 'VerityAI Reachability' 'FAIL' (Format-ProbeFailure $verity $csrfUrl)
+            }
+        }
+    }
 } catch {
     # An unexpected failure still has to produce a report and release the state.
     Complete-Check 'Preflight Run' 'FAIL' "unexpected error: $($_.Exception.Message)"
@@ -629,7 +699,7 @@ try {
     }
 }
 
-# F. The report.
+# G. The report.
 $elapsed = (Get-Date) - $script:Started
 Write-Host ''
 Write-Host 'Preflight report' -ForegroundColor White
@@ -675,6 +745,7 @@ if ($failed.Count -gt 0) {
             'Public URL Accessibility' { Write-Host '  - Run: tailscale funnel status; if it is not registered, tailscale funnel --bg 5180.' }
             'Login Page Accessibility' { Write-Host '  - The public route is not served: check the Funnel first, then npm run publish.' }
             'Authentication Verification' { Write-Host '  - Check QUESTLEARN_EMAIL and QUESTLEARN_PASSWORD; reset the demo password from /admin if it changed.' }
+            'VerityAI Reachability' { Write-Host '  - Course materials are on but the check failed: confirm VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD are set, VERITY_BASE_URL is the tailnet name plus /api/v1, and the service is running; see docs\07 section 7.9.' }
             default { Write-Host "  - $($result.Check): $($result.Detail)" }
         }
     }
