@@ -102,7 +102,10 @@ VerityAI allows one live session per account, so this is not just an optimisatio
 logging in per request would invalidate the previous request's session. Run one
 QuestLearn backend against one service account.
 
-The password is never logged. A failed sign-in logs the HTTP status only.
+The password is never logged. A failed sign-in logs the HTTP status only. A sign-in
+rejected with 401 or 403 is reported as a credential problem rather than an outage,
+and a 60 second negative cache stops the next requests from trying again, so one
+wrong password cannot turn every poll into another login attempt.
 
 ## 8.5 Endpoints
 
@@ -169,6 +172,7 @@ kept with a null `materialId` rather than trusting it as a course reading.
 | VerityAI queue full (`429`) | 429, "The document service is busy. Wait a moment, then try again." |
 | Processing failed | The row shows `FAILED` and VerityAI's reason; other materials stay usable. |
 | Document deleted in VerityAI | The first question that touches it fails, marks the row `FAILED` and asks for a re-upload, so later questions no longer count it as a reading; an unfinished row is marked on its next status refresh. |
+| Service account credentials rejected | 503 naming the credentials instead of the generic outage text; later calls fail from a 60 second negative cache rather than signing in again. |
 | Session expired mid-request | The client signs in again and retries once. |
 | Conversation delete fails after an answer | Logged at debug; the learner still gets the answer. |
 

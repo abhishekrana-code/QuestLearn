@@ -175,6 +175,40 @@ class VerityAiClientTest {
     }
 
     @Test
+    void rejectedCredentialsAreReportedOnceAndNotRetriedImmediately() {
+        server.expect(requestTo(BASE + "/auth/login"))
+                .andExpect(method(POST))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+
+        assertThatThrownBy(() -> client.state(UUID.fromString(DOCUMENT)))
+                .isInstanceOfSatisfying(ApiException.class, ex -> {
+                    assertThat(ex.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                    assertThat(ex.getMessage()).contains("rejected this server's credentials");
+                });
+
+        // The second call fails from the negative cache; another login attempt here
+        // would trip the single expectation above.
+        assertThatThrownBy(() -> client.state(UUID.fromString(DOCUMENT)))
+                .isInstanceOfSatisfying(ApiException.class, ex ->
+                        assertThat(ex.getMessage()).contains("rejected this server's credentials"));
+
+        server.verify();
+    }
+
+    @Test
+    void aServerErrorDuringSignInStillReadsAsUnavailable() {
+        server.expect(requestTo(BASE + "/auth/login"))
+                .andExpect(method(POST))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        assertThatThrownBy(() -> client.state(UUID.fromString(DOCUMENT)))
+                .isInstanceOfSatisfying(ApiException.class, ex -> {
+                    assertThat(ex.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                    assertThat(ex.getMessage()).contains("not available right now");
+                });
+    }
+
+    @Test
     void aRefusedConnectionIsA503NotAGenericError() {
         expectLogin();
         server.expect(requestTo(BASE + "/documents/" + DOCUMENT + "/status"))
