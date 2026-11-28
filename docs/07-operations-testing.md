@@ -114,6 +114,7 @@ password, the sign-in check says SKIPPED rather than guessing.
 | Public URL Accessibility | DNS, TLS, timeout or HTTP failure at the Funnel root | `tailscale funnel status`, then `tailscale funnel --bg 5180` |
 | Login Page Accessibility | `/login` was not served through the Funnel | check the Funnel first, then `npm run publish` |
 | Authentication Verification | the public login rejected the credentials, was throttled, or the token failed `/auth/me` | check the email and password; reset the demo password from `/admin` if it changed |
+| VerityAI Reachability | `VERITY_ENABLED=true` and VerityAI did not answer its CSRF endpoint, or the credentials are empty | check `VERITY_BASE_URL` (tailnet name plus `/api/v1`) and that the service is running; SKIPPED when materials are off |
 
 The public checks confirm the Funnel serves the app shell and that a real sign-in
 works; they do not click through pages, so the rendered page still deserves a look in
@@ -167,7 +168,10 @@ spring.config.import=optional:file:./.env[.properties],optional:file:../.env[.pr
 ```
 
 Started from `questlearn-backend`, that means `questlearn-backend/.env` and the
-repository-root `.env`. Put a key in one place to avoid wondering which copy won.
+repository-root `.env`. Put a key in one place to avoid wondering which copy won:
+Spring processes `spring.config.import` locations in order and a later import
+overrides an earlier one, so when both files define the same key the root `.env`
+wins.
 Environment variables still take precedence over both.
 
 `application.properties` holds the defaults; `application-prod.properties` makes the
@@ -665,6 +669,11 @@ keeps the `/api/v1` suffix. Verified in November 2026 from this machine and as
 21, each receiving 200 and an `XSRF-TOKEN` cookie from `/api/v1/auth/csrf`; the
 watchdog starts the backend as SYSTEM, so that is the identity that matters.
 
+The preflight check is reachability only. It never signs in, because a second login
+would invalidate the running backend's session, so it catches a stopped service, a
+wrong URL or empty credentials but not a wrong password, which only shows up on the
+first upload.
+
 Uploads are PDF-only by name and signature, capped at 25 MB and 20 per course by
 default. Questions are charged to the same `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT` quota
 as the viva, so a `429` can come from QuestLearn's quota even when VerityAI is idle.
@@ -678,10 +687,11 @@ Deleting a course removes its `course_materials` rows but cannot remove the Veri
 documents, because the cascade happens in SQL; clean those up in VerityAI if the
 service account's workspace matters.
 
-Verify the integration at three levels:
+Verify the integration at four levels:
 
 | Level | Command or action |
 | --- | --- |
+| Preflight | `scripts\questlearn-preflight.ps1`, which probes the VerityAI CSRF endpoint only when `VERITY_ENABLED=true` |
 | Unit | `mvn -Dtest=VerityAiClientTest,CourseMaterialServiceTest test` |
 | Frontend | `npm test` (includes `CourseMaterials.test.jsx`) |
 | Live | Upload one PDF, wait for `Ready`, ask a question whose answer is on a known page, then delete the material and confirm it disappears from VerityAI too. |
