@@ -20,7 +20,9 @@
 # owns its port is stopped, the service is started again, and its page is awaited.
 # Then it emails the same address the backup check uses, one email per outage, plus a
 # follow-up only if the first one said the service was still down and it later came
-# back, so a service that cannot start does not mail on every attempt.
+# back, so a service that cannot start does not mail on every attempt. A wait that
+# ends with the service answering on its own is not mailed at all, and the log says
+# so: nothing was restarted, so a restart mail would be untrue.
 #
 #   -IntervalSeconds 30        how often the checks run
 #   -FailMinutes 2             unhealthy for this long before a restart
@@ -127,7 +129,7 @@ function Restart-Service {
             Start-Sleep -Seconds 3
             if (& $Service.Probe) {
                 Write-Log ('{0} answered again after {1:N0} seconds, without a restart.' -f $Service.Name, $waitTimer.Elapsed.TotalSeconds)
-                return @{ Stopped = 'nothing, the start in progress was allowed to finish'; Recovered = $true; Seconds = [math]::Round($waitTimer.Elapsed.TotalSeconds, 0) }
+                return @{ Stopped = 'nothing, the start in progress was allowed to finish'; Recovered = $true; Waited = $true; Seconds = [math]::Round($waitTimer.Elapsed.TotalSeconds, 0) }
             }
             if (-not (& $Service.StartInProgress)) { break }
         }
@@ -145,11 +147,11 @@ function Restart-Service {
         Start-Sleep -Seconds 3
         if (& $Service.Probe) {
             Write-Log ('{0} answered again after {1:N0} seconds.' -f $Service.Name, $timer.Elapsed.TotalSeconds)
-            return @{ Stopped = $stopped; Recovered = $true; Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 0) }
+            return @{ Stopped = $stopped; Recovered = $true; Waited = $false; Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 0) }
         }
     }
     Write-Log "$($Service.Name) still not answering $($Service.TimeoutSeconds) seconds after the restart."
-    return @{ Stopped = $stopped; Recovered = $false; Seconds = $Service.TimeoutSeconds }
+    return @{ Stopped = $stopped; Recovered = $false; Waited = $false; Seconds = $Service.TimeoutSeconds }
 }
 
 # One alert for every service and every kind of message. The row supplies the names,
@@ -291,7 +293,11 @@ while ($true) {
         $minutesDown = ($now - $tracker.UnhealthySince).TotalMinutes
         Write-Log ('Restarting {0} after {1:N1} minute(s) unhealthy (attempt {2}).' -f $service.Name, $minutesDown, $tracker.Attempts)
         $outcome = Restart-Service -Service $service
-        if (-not $tracker.Alerted) {
+        if ($outcome.Waited) {
+            # Nothing was stopped or started, so an outage mail would claim a restart
+            # that never happened. The recovery itself is already in the log above.
+            Write-Log "No alert needed: the $($service.DisplayName) was still starting and answered on its own."
+        } elseif (-not $tracker.Alerted) {
             $kind = if ($outcome.Recovered) { 'Restarted' } else { 'StillDown' }
             Send-ServiceAlert -Service $service -Kind $kind -MinutesDown $minutesDown -Attempt $tracker.Attempts -Outcome $outcome
             $tracker.Alerted = $true
