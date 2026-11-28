@@ -1,6 +1,8 @@
 # Re-runs the QuestLearn watchdog drills: kill the preview, kill the backend, and
-# stage a live but unanswering preview so the start-in-progress guard waits instead
-# of restarting it.
+# stage a live but unanswering service for each start-in-progress guard, so those
+# branches are proved instead of only read. The preview is staged by hiding the page
+# it serves; the backend is staged by suspending its threads, which leaves the port
+# open and the process in the list while /actuator/health hangs.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\questlearn-drill.ps1
 #
@@ -38,6 +40,30 @@ $previewIndexAside = "$previewIndex.off"
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 
 . (Join-Path $PSScriptRoot 'questlearn-common.ps1')
+
+# Suspending is the only way to make the running JVM exist without answering: the
+# port stays bound and Win32_Process still lists it, so the guard sees a start that
+# is in progress rather than a dead service.
+if (-not ('QuestLearnProcess' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class QuestLearnProcess {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtSuspendProcess(IntPtr handle);
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtResumeProcess(IntPtr handle);
+}
+'@
+}
 
 $results = @()
 
@@ -162,7 +188,7 @@ try {
     #    The guard must wait for it instead of killing it, and must send no mail.
     $mark = (Get-LogLines).Count
     if (-not (Test-Url -Url $previewUrl)) {
-        Add-Result 'start guard' $false 'skipped: the preview is not answering, so there is no live process to guard'
+        Add-Result 'preview start guard' $false 'skipped: the preview is not answering, so there is no live process to guard'
     } else {
         $guardWaited = $false
         $guardRecovered = $false
@@ -186,8 +212,44 @@ try {
                 Move-Item -LiteralPath $previewIndexAside -Destination $previewIndex -Force
             }
         }
-        Add-Result 'start guard' ($unanswered -and $guardWaited -and $guardRecovered -and $guardNoRestart -and $guardNoAlert -and -not $guardMailed) `
+        Add-Result 'preview start guard' ($unanswered -and $guardWaited -and $guardRecovered -and $guardNoRestart -and $guardNoAlert -and -not $guardMailed) `
             "answered nothing: $unanswered; guard waited: $guardWaited; answered on its own: $guardRecovered; no-restart line: $guardNoRestart; no-alert line: $guardNoAlert; mail attempted: $guardMailed"
+    }
+
+    # 4. The backend stays alive but stops answering: its threads are suspended, so
+    #    the port is open and the JVM is still listed while health hangs. The guard
+    #    must wait for that JVM instead of killing it and starting another.
+    $mark = (Get-LogLines).Count
+    $backendPid = @(Get-BackendOwner -Port 8091) | Select-Object -First 1
+    if (-not $backendPid -or -not (Test-Url -Url $healthUrl)) {
+        Add-Result 'backend start guard' $false 'skipped: no answering backend listener to suspend'
+    } else {
+        $healthHung = $false
+        $backendGuardWaited = $false
+        $backendBack = $false
+        $backendNoRestart = $false
+        $backendNoAlert = $false
+        $backendMailed = $true
+        $suspended = $false
+        $handle = [QuestLearnProcess]::OpenProcess(0x0800, $false, [int]$backendPid)
+        try {
+            if ($handle -eq [IntPtr]::Zero) { throw "Cannot open pid $backendPid to suspend it." }
+            [QuestLearnProcess]::NtSuspendProcess($handle) | Out-Null
+            $suspended = $true
+            $healthHung = -not (Test-Url -Url $healthUrl -TimeoutSeconds 6)
+            $backendGuardWaited = Wait-LogLine -Mark $mark -Pattern 'A backend process exists but is not answering' -Seconds 60
+            [QuestLearnProcess]::NtResumeProcess($handle) | Out-Null
+            $suspended = $false
+            $backendBack = Wait-Url -Url $healthUrl -Seconds 30
+            $backendNoRestart = Wait-LogLine -Mark $mark -Pattern 'without a restart' -Seconds 25
+            $backendNoAlert = Wait-LogLine -Mark $mark -Pattern 'No alert needed' -Seconds 10
+            $backendMailed = @((Get-LogTail -Mark $mark) | Where-Object { $_ -match 'Alert not sent|Alert: ' }).Count -gt 0
+        } finally {
+            if ($suspended) { [QuestLearnProcess]::NtResumeProcess($handle) | Out-Null }
+            if ($handle -ne [IntPtr]::Zero) { [QuestLearnProcess]::CloseHandle($handle) | Out-Null }
+        }
+        Add-Result 'backend start guard' ($healthHung -and $backendGuardWaited -and $backendBack -and $backendNoRestart -and $backendNoAlert -and -not $backendMailed) `
+            "health hung: $healthHung; guard waited: $backendGuardWaited; answered on its own: $backendBack; no-restart line: $backendNoRestart; no-alert line: $backendNoAlert; mail attempted: $backendMailed"
     }
 } finally {
     if (Test-Path $previewIndexAside) {
