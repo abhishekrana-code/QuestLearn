@@ -53,6 +53,7 @@ public class VerityAiClient {
 
     private static final String CSRF_HEADER = "X-XSRF-TOKEN";
     private static final Duration SESSION_REFRESH_AFTER = Duration.ofMinutes(20);
+    private static final Duration CREDENTIAL_RETRY_AFTER = Duration.ofSeconds(60);
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
@@ -64,6 +65,8 @@ public class VerityAiClient {
 
     private final Object sessionLock = new Object();
     private volatile Session session;
+    /** When VerityAI last rejected the credentials; guarded by {@link #sessionLock}. */
+    private Instant credentialsRejectedAt;
 
     @Autowired
     public VerityAiClient(
@@ -327,6 +330,12 @@ public class VerityAiClient {
 
     /** Caller must hold {@link #sessionLock}. */
     private Session login() {
+        if (credentialsRejectedAt != null
+                && credentialsRejectedAt.plus(CREDENTIAL_RETRY_AFTER).isAfter(Instant.now())) {
+            // A rejected password must not turn every request, and every unfinished
+            // material in a poll, into another sign-in attempt.
+            throw credentialsRejected();
+        }
         try {
             ResponseEntity<JsonNode> response = restClient.post()
                     .uri("/auth/login")
@@ -342,16 +351,30 @@ public class VerityAiClient {
             Csrf csrf = fetchCsrf(cookie);
             Session created = new Session(cookie, csrf.token(), csrf.cookie(), Instant.now());
             session = created;
+            credentialsRejectedAt = null;
             return created;
         } catch (RestClientResponseException ex) {
             // Never log the request body: it carries the service account password.
-            log.warn("VerityAI sign-in failed with HTTP {}", ex.getStatusCode().value());
+            int status = ex.getStatusCode().value();
+            log.warn("VerityAI sign-in failed with HTTP {}", status);
+            if (status == HttpStatus.UNAUTHORIZED.value()
+                    || status == HttpStatus.FORBIDDEN.value()) {
+                credentialsRejectedAt = Instant.now();
+                throw credentialsRejected();
+            }
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
                     "The course materials service is not available right now.");
         } catch (ResourceAccessException ex) {
             log.warn("VerityAI sign-in could not reach the service");
             throw unreachable(ex);
         }
+    }
+
+    /** A rejected service account is a configuration fault, not an outage. */
+    private ApiException credentialsRejected() {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+                "The course materials service rejected this server's credentials. "
+                        + "An administrator needs to check VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD.");
     }
 
     /**
