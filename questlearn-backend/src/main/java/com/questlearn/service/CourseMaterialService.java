@@ -242,21 +242,17 @@ public class CourseMaterialService {
             materialRepository.save(material);
             return true;
         } catch (RuntimeException ex) {
-            return markGone(material, ex);
-        }
-    }
-
-    private boolean markGone(CourseMaterial material, RuntimeException failure) {
-        if (!(failure instanceof ApiException api) || api.getStatus() != HttpStatus.NOT_FOUND) {
-            log.debug("Could not refresh material {} status", material.getId(), failure);
+            if (ex instanceof ApiException api && api.getStatus() == HttpStatus.NOT_FOUND) {
+                material.setStatus("FAILED");
+                material.setErrorMessage(GONE_MESSAGE);
+                material.setUpdatedAt(Instant.now());
+                materialRepository.save(material);
+                log.warn("Material {} is gone from VerityAI; marked it failed", material.getId());
+                return true;
+            }
+            log.debug("Could not refresh material {} status", material.getId(), ex);
             return false;
         }
-        material.setStatus("FAILED");
-        material.setErrorMessage(GONE_MESSAGE);
-        material.setUpdatedAt(Instant.now());
-        materialRepository.save(material);
-        log.warn("Material {} is gone from VerityAI; marked it failed", material.getId());
-        return true;
     }
 
     private Course loadCourse(Long courseId) {

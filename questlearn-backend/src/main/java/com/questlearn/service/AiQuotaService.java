@@ -103,14 +103,12 @@ public class AiQuotaService {
         if (counterForToday().used().get() >= dailyLimit) {
             throw dailyLimitReached();
         }
-        long now = Instant.now(clock).toEpochMilli();
         Deque<Long> window = calls.get(userId);
         if (window == null) { return; }
+        long now = Instant.now(clock).toEpochMilli();
         synchronized (window) {
-            while (!window.isEmpty() && now - window.peekFirst() >= WINDOW_MS) {
-                window.pollFirst();
-            }
-            if (window.size() >= hourlyLimit) {
+            long live = window.stream().filter(call -> now - call < WINDOW_MS).count();
+            if (live >= hourlyLimit) {
                 throw hourlyLimitReached();
             }
         }
