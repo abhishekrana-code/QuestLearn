@@ -196,6 +196,10 @@ export default function CourseMaterials() {
       setQuestion('');
     } catch (askError) {
       setActionError(apiError(askError, 'Could not answer that question.'));
+      // A failed question can change what the server knows: the attempt marks a
+      // reading whose document vanished as FAILED. Re-read the list so that state
+      // and its re-upload message replace the stale Ready chip.
+      load(true).catch(() => {});
     } finally {
       setAsking(false);
     }

@@ -675,8 +675,9 @@ wrong URL or empty credentials but not a wrong password, which only shows up on 
 first upload.
 
 Uploads are PDF-only by name and signature, capped at 25 MB and 20 per course by
-default. Questions are charged to the same `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT` quota
-as the viva, so a `429` can come from QuestLearn's quota even when VerityAI is idle.
+default. Answered questions are charged to the same `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT`
+quota as the viva, so a `429` can come from QuestLearn's quota even when VerityAI is
+idle, and one that fails before an answer is not charged.
 Only `READY` readings are searched; a course whose uploads are still processing
 returns 400 with an explanation rather than an uncited guess.
 

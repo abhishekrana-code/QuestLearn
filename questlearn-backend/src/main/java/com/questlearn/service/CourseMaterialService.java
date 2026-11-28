@@ -20,6 +20,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -38,6 +39,9 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class CourseMaterialService {
+
+    private static final String GONE_MESSAGE =
+            "This reading is no longer in the document service. Remove it and upload it again.";
 
     private final CourseRepository courseRepository;
     private final CourseMaterialRepository materialRepository;
@@ -158,12 +162,28 @@ public class CourseMaterialService {
         }
 
         // The question spends the same Groq budget as the viva and authoring calls.
-        aiQuotaService.consume(principal.id());
+        // Refuse before the upstream call when the budget is already used up, but
+        // charge only once an answer exists, so a failed call costs nobody a unit.
+        aiQuotaService.assertCapacity(principal.id());
 
-        VerityAiClient.Answer answer = verity.ask(
-                "QuestLearn: " + course.getTitle(),
-                List.copyOf(ready.keySet()),
-                question);
+        VerityAiClient.Answer answer;
+        try {
+            answer = verity.ask(
+                    "QuestLearn: " + course.getTitle(),
+                    List.copyOf(ready.keySet()),
+                    question);
+        } catch (ApiException ex) {
+            // A 404 means a document vanished upstream. Re-read the ready rows so
+            // the panel stops offering a reading that cannot answer, then explain
+            // it once instead of repeating "no longer available" on every question.
+            if (ex.getStatus() == HttpStatus.NOT_FOUND && refreshAny(ready.values())) {
+                throw ApiException.badRequest(
+                        "One of this course's readings is no longer available and has been "
+                                + "marked for re-upload. Ask your instructor to add it again.");
+            }
+            throw ex;
+        }
+        aiQuotaService.consume(principal.id());
 
         List<MaterialCitationDto> citations = new ArrayList<>();
         for (VerityAiClient.Citation citation : answer.citations()) {
@@ -184,27 +204,59 @@ public class CourseMaterialService {
     private List<CourseMaterial> refreshProcessing(List<CourseMaterial> materials) {
         List<CourseMaterial> refreshed = new ArrayList<>(materials.size());
         for (CourseMaterial material : materials) {
-            if ("READY".equals(material.getStatus()) || "FAILED".equals(material.getStatus())) {
-                refreshed.add(material);
-                continue;
-            }
-            try {
-                VerityAiClient.DocumentState state = verity.state(material.getVerityDocumentId());
-                if (state != null && StringUtils.hasText(state.status())
-                        && !state.status().equals(material.getStatus())) {
-                    material.setStatus(state.status());
-                    material.setErrorMessage(state.errorMessage());
-                    material.setUpdatedAt(Instant.now());
-                    material = materialRepository.save(material);
-                }
-            } catch (RuntimeException ex) {
-                // A status refresh is best effort: the list still answers from the
-                // last state QuestLearn saw.
-                log.debug("Could not refresh material {} status", material.getId(), ex);
+            if (!"READY".equals(material.getStatus()) && !"FAILED".equals(material.getStatus())) {
+                refreshOne(material);
             }
             refreshed.add(material);
         }
         return refreshed;
+    }
+
+    /** Re-reads every material given; true when any row changed. */
+    private boolean refreshAny(Collection<CourseMaterial> materials) {
+        boolean changed = false;
+        for (CourseMaterial material : materials) {
+            changed |= refreshOne(material);
+        }
+        return changed;
+    }
+
+    /**
+     * Re-reads one material's state. A 404 means the document is gone from
+     * VerityAI, and the row becomes FAILED with a re-upload message; any other
+     * failure leaves the last known state alone, because the list should still
+     * answer from it.
+     *
+     * @return true when the row changed and was saved
+     */
+    private boolean refreshOne(CourseMaterial material) {
+        try {
+            VerityAiClient.DocumentState state = verity.state(material.getVerityDocumentId());
+            if (state == null || !StringUtils.hasText(state.status())
+                    || state.status().equals(material.getStatus())) {
+                return false;
+            }
+            material.setStatus(state.status());
+            material.setErrorMessage(state.errorMessage());
+            material.setUpdatedAt(Instant.now());
+            materialRepository.save(material);
+            return true;
+        } catch (RuntimeException ex) {
+            return markGone(material, ex);
+        }
+    }
+
+    private boolean markGone(CourseMaterial material, RuntimeException failure) {
+        if (!(failure instanceof ApiException api) || api.getStatus() != HttpStatus.NOT_FOUND) {
+            log.debug("Could not refresh material {} status", material.getId(), failure);
+            return false;
+        }
+        material.setStatus("FAILED");
+        material.setErrorMessage(GONE_MESSAGE);
+        material.setUpdatedAt(Instant.now());
+        materialRepository.save(material);
+        log.warn("Material {} is gone from VerityAI; marked it failed", material.getId());
+        return true;
     }
 
     private Course loadCourse(Long courseId) {

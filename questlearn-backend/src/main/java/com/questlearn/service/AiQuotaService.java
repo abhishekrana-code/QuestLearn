@@ -79,9 +79,7 @@ public class AiQuotaService {
         DailyCounter counter = counterForToday();
         if (counter.used().incrementAndGet() > dailyLimit) {
             counter.used().decrementAndGet();
-            throw ApiException.tooManyRequests(
-                    "The examiner has reached today's limit. Try the quiz instead, "
-                            + "or come back tomorrow.");
+            throw dailyLimitReached();
         }
 
         try {
@@ -90,6 +88,31 @@ public class AiQuotaService {
             // The call never happened, so give the day's slot back.
             counter.used().decrementAndGet();
             throw rejected;
+        }
+    }
+
+    /**
+     * Refuses a call that would be over a limit, without recording one.
+     *
+     * <p>Course materials use it before spending an upstream call and charge with
+     * {@link #consume(Long)} only once an answer exists, so a failed upstream call
+     * costs nobody a unit. The check is advisory, not a reservation: two concurrent
+     * calls can both pass it, and {@code consume} remains the authority.</p>
+     */
+    public void assertCapacity(Long userId) {
+        if (counterForToday().used().get() >= dailyLimit) {
+            throw dailyLimitReached();
+        }
+        long now = Instant.now(clock).toEpochMilli();
+        Deque<Long> window = calls.get(userId);
+        if (window == null) { return; }
+        synchronized (window) {
+            while (!window.isEmpty() && now - window.peekFirst() >= WINDOW_MS) {
+                window.pollFirst();
+            }
+            if (window.size() >= hourlyLimit) {
+                throw hourlyLimitReached();
+            }
         }
     }
 
@@ -108,12 +131,22 @@ public class AiQuotaService {
                 window.pollFirst();
             }
             if (window.size() >= hourlyLimit) {
-                throw ApiException.tooManyRequests(
-                        "You have reached the AI limit of " + hourlyLimit
-                                + " calls per hour. Try again later.");
+                throw hourlyLimitReached();
             }
             window.addLast(now);
         }
+    }
+
+    private ApiException dailyLimitReached() {
+        return ApiException.tooManyRequests(
+                "The examiner has reached today's limit. Try the quiz instead, "
+                        + "or come back tomorrow.");
+    }
+
+    private ApiException hourlyLimitReached() {
+        return ApiException.tooManyRequests(
+                "You have reached the AI limit of " + hourlyLimit
+                        + " calls per hour. Try again later.");
     }
 
     /** Returns the counter for today, replacing it when the date has rolled over. */

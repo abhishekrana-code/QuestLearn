@@ -110,6 +110,42 @@ describe('CourseMaterials', () => {
     expect(screen.getByText(/Revenue rose 12%/)).not.toBeNull();
   });
 
+  it('reloads the readings after a failed question so a vanished reading shows as failed', async () => {
+    const failed = {
+      ...READY,
+      status: 'FAILED',
+      errorMessage:
+        'This reading is no longer in the document service. Remove it and upload it again.',
+    };
+    let materialLoads = 0;
+    get.mockImplementation((url) => {
+      if (url === '/courses/7') return Promise.resolve({ data: { id: 7, instructorId: 3 } });
+      materialLoads += 1;
+      return Promise.resolve({ data: [materialLoads === 1 ? READY : failed] });
+    });
+    post.mockRejectedValue({
+      response: {
+        status: 400,
+        data: {
+          message:
+            "One of this course's readings is no longer available and has been marked for re-upload.",
+        },
+      },
+    });
+    renderPage();
+
+    await waitFor(() => expect(screen.getByText('notes.pdf')).not.toBeNull());
+    fireEvent.change(screen.getByLabelText('Your question'), {
+      target: { value: 'How did revenue change?' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+
+    await waitFor(() => expect(screen.getByText('Failed')).not.toBeNull());
+    expect(screen.queryByText('Ready')).toBeNull();
+    expect(screen.getByText(/upload it again/)).not.toBeNull();
+    expect(get).toHaveBeenCalledWith('/courses/7/materials?refresh=true');
+  });
+
   it('sends a chosen PDF as multipart form data', async () => {
     post.mockResolvedValue({ data: READY });
     renderPage();
