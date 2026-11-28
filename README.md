@@ -252,16 +252,21 @@ Maven JVM of roughly 250 to 300MB resident beside the app. That would move the d
 the logon task does not use, for a faster loop on a machine with limited headroom. The watcher keeps
 one run model and one resident JVM at the cost of about twenty extra seconds per backend change.
 
-**A watchdog restarts the backend if it dies while nobody is looking.** A task named **QuestLearn
-watchdog** runs `scripts/questlearn-watchdog.ps1` at startup as SYSTEM, polls
-`/actuator/health` every 30 seconds, and only acts once the API has been unhealthy for two minutes,
-so the 27 second rebuild from the Java watcher and the 30 second restore never look like a death.
-When it acts it stops the process that owns 8091, starts the jar again, waits up to two minutes for
-health, and emails the same address the backup check uses, saying whether the restart worked. It
-sends one mail per outage, plus a follow-up only if the first said the backend was still down and it
-later came back, so a backend that cannot start does not mail on every attempt. A lock file makes a
-second copy exit immediately. The only knobs are `-IntervalSeconds` and `-FailMinutes`; a restart
-attempt resets the failure window, which is what keeps a crash loop to one attempt per window.
+**A watchdog restarts the backend or the preview if either dies while nobody is looking.** A task
+named **QuestLearn watchdog** runs `scripts/questlearn-watchdog.ps1` at startup as SYSTEM, polls
+`/actuator/health` and the preview page on 5180 every 30 seconds, and only acts once one of them has
+been unhealthy for two minutes, so the 27 second rebuild from the Java watcher and the 30 second
+restore never look like a death. When the API is the one down it stops the process that owns 8091
+and starts the jar again, waiting up to eight minutes for health. When the preview is the one down
+it stops whatever owns 5180 and runs `npm run preview` again, waiting up to two minutes for the
+page. The two are watched separately because the Funnel answers 502 while nobody listens on 5180
+even when the API is perfectly healthy. Either way it emails the same address the backup check uses,
+saying whether the restart worked. It sends one mail per outage, plus a follow-up only if the first
+said the service was still down and it later came back, so a service that cannot start does not mail
+on every attempt. A lock file makes a second copy exit immediately. The knobs are `-IntervalSeconds`,
+`-FailMinutes`, `-RestartTimeoutSeconds` and `-NoAlert` (log the mail instead of sending it, for a
+drill); a restart attempt resets the failure window, which is what keeps a crash loop to one attempt
+per window.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\questlearn-watchdog.ps1

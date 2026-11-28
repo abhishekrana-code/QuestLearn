@@ -155,6 +155,23 @@ function Test-BackendStartInProgress {
     return $false
 }
 
+# True when a vite preview exists but may not be listening yet, which is what a
+# start in progress looks like on a port that answers nothing. The preview runs as
+# `node ... vite.js preview`, so its command line is the only evidence. A process
+# owned by another account can hide its command line, which reads as "not starting"
+# and falls back to the stop-and-start behaviour.
+function Test-PreviewStartInProgress {
+    try {
+        $node = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction Stop
+    } catch {
+        return $false
+    }
+    foreach ($process in $node) {
+        if ($process.CommandLine -and $process.CommandLine -match 'vite(\.js)?"?\s+preview') { return $true }
+    }
+    return $false
+}
+
 function Wait-PortFree {
     param([int]$Port = 8091, [int]$Seconds = 15)
     $deadline = (Get-Date).AddSeconds($Seconds)
