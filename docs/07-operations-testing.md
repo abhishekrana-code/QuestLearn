@@ -40,7 +40,7 @@ verified in the browser without committing it.
 | `questlearn-up.ps1` | Starts the backend if health fails, holding the first start until Windows has finished booting (two quiet CPU samples, at most five minutes), builds `dist` only when it is missing, starts preview if 5180 is silent, starts the frontend watcher and the Java watcher if absent, then registers the Funnel with `tailscale funnel --bg 5180`. Safe to re-run. | The **QuestLearn demo** scheduled task, at sign-in. |
 | `questlearn-publish.ps1` | Rebuilds the frontend (unless `-SkipBuild`), stops only the process that owns 5180, starts preview again, then checks that the public URL serves the bundle named in `dist/index.html`. | `npm run publish`, or manually. |
 | `questlearn-watch-java.ps1` | Polls backend source timestamps; on a change it stops the JVM, packages the jar, restores the previous jar if the build fails, starts the new one and waits for health. | Started by `questlearn-up.ps1`; the demo process. |
-| `questlearn-watchdog.ps1` | Polls `/actuator/health` every 30 s; after 2 minutes unhealthy it stops whatever owns 8091, starts the jar, waits up to 8 minutes for it (a start during Windows boot was measured at 245 s), and emails one alert per outage. | The **QuestLearn watchdog** task, at startup, as `SYSTEM`. |
+| `questlearn-watchdog.ps1` | One table-driven loop watches `/actuator/health` and the preview root page on 5180 every 30 s. After 2 minutes unhealthy it stops whatever owns that port and starts it again: the jar on 8091, waiting up to 8 minutes (a start during Windows boot was measured at 245 s), or `npm run preview` on 5180, waiting up to 2 minutes. A start already in progress is left to finish instead of being killed and begun again. Emails one alert per outage, per service. | The **QuestLearn watchdog** task, at startup, as `SYSTEM`. |
 | `questlearn-backup.ps1` | Dumps the database in custom format, zips `questlearn-backend/uploads`, writes a manifest, and keeps the newest 7 runs. | The **QuestLearn backup** task, daily at 02:30, as `SYSTEM`. |
 | `questlearn-restore.ps1` | Stops the backend, restores the dump with `--clean --if-exists`, replaces the uploads folder, starts the backend and waits for health. | Manually, during recovery. |
 | `questlearn-verify-backup.ps1` | Restores the newest backup into a scratch database, checks schema version and row floors, compares the uploads archive with the manifest, drops the scratch database, and alerts on failure. | The **QuestLearn backup check** task, Sunday at 03:30. |
@@ -64,7 +64,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register-backup-chec
 | Task | Trigger | Identity | Why that identity |
 | --- | --- | --- | --- |
 | QuestLearn demo | At sign-in | the user | It needs the user's npm/Node environment and the Tailscale CLI. |
-| QuestLearn watchdog | At startup | `SYSTEM` | It must restart the backend before anyone signs in. |
+| QuestLearn watchdog | At startup | `SYSTEM` | It must restart the backend and the preview before anyone signs in. |
 | QuestLearn backup | Daily 02:30 | `SYSTEM` | It must not depend on a signed-in account or a stored password. |
 | QuestLearn backup check | Sunday 03:30 | `SYSTEM` | Same, and it runs an hour after the nightly dump. |
 
@@ -296,7 +296,9 @@ layout fix can ship while students are mid-quiz.
 The local backend is owned by a process the watchdog may have started, sometimes as
 `SYSTEM`. Restarting it can therefore require an elevated prompt. Killing the JVM
 without the watchdog noticing is possible; the watchdog will bring it back after its
-two-minute failure window.
+two-minute failure window. The preview on 5180 is watched the same way, so a killed
+`vite preview` also returns by itself after that window, and the public URL stops
+answering 502 when it does.
 
 ### Both
 
@@ -758,6 +760,7 @@ They are listed here so nobody plans around them by accident.
 | Upload link says it expired | The ticket's `expiresAt` | Choose the file again; upload tickets last 15 minutes by default. |
 | Upload link says it is not valid | The URL was edited or truncated | Request a new ticket; the signature is the credential. |
 | The watchdog keeps restarting | `logs/watchdog.log` and `logs/backend.err.log` | Fix the startup failure; the watchdog stops after one alert per outage, not after one attempt. |
+| Public URL answers 502 while the API is healthy | `Get-NetTCPConnection -LocalPort 5180` and `logs/frontend.err.log` | Nothing is serving the build; the watchdog restarts the preview after its two-minute window, or run `scripts\questlearn-up.ps1` to do it now. |
 | Restore says no jar | `questlearn-backend/target/questlearn-1.0.0.jar` | Build with `mvn -B -DskipTests package` before restoring. |
 | Backup check fails with "past the 48 hour limit" | Task Scheduler and `backups/` | Re-register the backup task; run a backup manually and verify it. |
 | Two instances fight over the port | `Get-NetTCPConnection -LocalPort 8091` | Stop the extra process; the scripts stop the owner of the port, never a name match. |

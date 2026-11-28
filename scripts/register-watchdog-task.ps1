@@ -1,4 +1,4 @@
-# Registers the backend watchdog to start with Windows.
+# Registers the watchdog that restarts the backend and the preview to start with Windows.
 # Needs an elevated shell, because a task that runs before anyone signs in must
 # run as SYSTEM.
 #
@@ -46,7 +46,7 @@ Register-ScheduledTask `
     -Trigger $trigger `
     -Principal $principal `
     -Settings $settings `
-    -Description 'Polls the QuestLearn backend and restarts it, with an email, when it stays unhealthy.' `
+    -Description 'Polls the QuestLearn backend on 8091 and the preview on 5180, and restarts either one, with an email, when it stays unhealthy.' `
     -Force | Out-Null
 
 $task = Get-ScheduledTask -TaskName 'QuestLearn watchdog'
