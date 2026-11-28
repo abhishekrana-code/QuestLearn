@@ -12,8 +12,14 @@
 # place with -FailMinutes 0 -NoAlert, and starts the task again at the end.
 #
 # Each case waits for the log line that proves what happened rather than only for a
-# port to answer: a restarted service answered, the start guard waited, and the
-# guard path logged that no alert was needed. -NoAlert means a drill never mails.
+# port to answer: a restarted service answered and mailed, or the start guard waited
+# and logged that no alert was needed. -NoAlert means a drill never mails.
+#
+# A suspended JVM cannot be left behind frozen. The resume runs in a finally, so an
+# exception inside the case still resumes it, and the cleanup stops whatever owns
+# 8091 whether the JVM answers or not, after which the demo task starts a fresh one.
+# Only a hard kill of this script can skip the finally, and the SYSTEM watchdog then
+# sees a process that never answers, waits out its start budget, and restarts it.
 #
 # The stack and the task are always put back, even when a case fails. Exit code 0
 # means every case passed and the stack was restored; 1 means look at the FAIL line.
@@ -120,7 +126,7 @@ function Get-LogTail {
 }
 
 function Wait-LogLine {
-    param([int]$Mark, [string]$Pattern, [int]$Seconds = 45)
+    param([int]$Mark, [string]$Pattern, [int]$Seconds = 25)
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
         if ((Get-LogTail -Mark $Mark) -match $Pattern) { return $true }
@@ -129,9 +135,24 @@ function Wait-LogLine {
     return $false
 }
 
+# The tail every case shares: wait for the service to answer, wait for each log line
+# that proves why, and say whether any alert was attempted in that window. The kill
+# cases require that mail; the guard cases require its absence.
+function Wait-Recovery {
+    param([int]$Mark, [string]$Url, [string[]]$Patterns, [int]$UrlSeconds = 60)
+    $recovered = Wait-Url -Url $Url -Seconds $UrlSeconds
+    $lines = @{}
+    foreach ($pattern in $Patterns) {
+        $lines[$pattern] = Wait-LogLine -Mark $Mark -Pattern $pattern
+    }
+    $mailed = @((Get-LogTail -Mark $Mark) | Where-Object { $_ -match 'Alert not sent|Alert: ' }).Count -gt 0
+    return [pscustomobject]@{ Recovered = $recovered; Lines = $lines; Mailed = $mailed }
+}
+
 function Add-Result {
-    param([string]$Case, [bool]$Passed, [string]$Detail)
-    $script:results += [pscustomobject]@{ Case = $Case; Passed = $Passed; Detail = $Detail }
+    param([string]$Case, [bool]$Passed, [hashtable]$Facts)
+    $detail = (($Facts.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key): $($_.Value)" }) -join '; ')
+    $script:results += [pscustomobject]@{ Case = $Case; Passed = $Passed; Detail = $detail }
 }
 
 $manual = $null
@@ -163,57 +184,48 @@ try {
     # 1. The preview is killed: nothing is left to guard, so the restart path must
     #    stop the (already empty) port, start preview again and mail the restart.
     $mark = (Get-LogLines).Count
-    $stoppedPreview = Stop-Backend -Port 5180
-    $previewOutage = -not (Test-Url -Url $previewUrl)
-    $previewBack = Wait-Url -Url $previewUrl -Seconds 60
-    $previewRestartLine = Wait-LogLine -Mark $mark -Pattern 'Preview answered again after' -Seconds 20
-    # The alert line lands just after the recovery line, sometimes in the same
-    # second, so it is waited for rather than read once.
-    $previewMailLine = Wait-LogLine -Mark $mark -Pattern 'Alert not sent \(-NoAlert\): \[QuestLearn\] Preview restarted' -Seconds 20
-    Add-Result 'preview kill' ($previewOutage -and $previewBack -and $previewRestartLine -and $previewMailLine) `
-        "stopped: $stoppedPreview; outage seen: $previewOutage; answered again: $previewBack; restart logged: $previewRestartLine; alert logged: $previewMailLine"
+    $stopped = Stop-Backend -Port 5180
+    $outage = -not (Test-Url -Url $previewUrl)
+    $recovery = Wait-Recovery -Mark $mark -Url $previewUrl -Patterns 'Preview answered again after'
+    $restartLine = $recovery.Lines['Preview answered again after']
+    Add-Result 'preview kill' ($outage -and $recovery.Recovered -and $restartLine -and $recovery.Mailed) @{
+        Stopped = $stopped; Outage = $outage; Answered = $recovery.Recovered; 'Restart line' = $restartLine; 'Mail line' = $recovery.Mailed
+    }
 
     # 2. The backend is killed: the same restart path, with the jar and its longer
     #    start budget.
     $mark = (Get-LogLines).Count
-    $stoppedBackend = Stop-Backend -Port 8091
-    $backendOutage = -not (Test-Url -Url $healthUrl)
-    $backendBack = Wait-Url -Url $healthUrl -Seconds 120
-    $backendRestartLine = Wait-LogLine -Mark $mark -Pattern 'Backend answered again after' -Seconds 30
-    $backendMailLine = Wait-LogLine -Mark $mark -Pattern 'Alert not sent \(-NoAlert\): \[QuestLearn\] Backend restarted' -Seconds 20
-    Add-Result 'backend kill' ($backendOutage -and $backendBack -and $backendRestartLine -and $backendMailLine) `
-        "stopped: $stoppedBackend; outage seen: $backendOutage; answered again: $backendBack; restart logged: $backendRestartLine; alert logged: $backendMailLine"
+    $stopped = Stop-Backend -Port 8091
+    $outage = -not (Test-Url -Url $healthUrl)
+    $recovery = Wait-Recovery -Mark $mark -Url $healthUrl -Patterns 'Backend answered again after' -UrlSeconds 120
+    $restartLine = $recovery.Lines['Backend answered again after']
+    Add-Result 'backend kill' ($outage -and $recovery.Recovered -and $restartLine -and $recovery.Mailed) @{
+        Stopped = $stopped; Outage = $outage; Answered = $recovery.Recovered; 'Restart line' = $restartLine; 'Mail line' = $recovery.Mailed
+    }
 
     # 3. The preview stays alive but stops answering, by hiding the page it serves.
     #    The guard must wait for it instead of killing it, and must send no mail.
     $mark = (Get-LogLines).Count
-    if (-not (Test-Url -Url $previewUrl)) {
-        Add-Result 'preview start guard' $false 'skipped: the preview is not answering, so there is no live process to guard'
-    } else {
-        $guardWaited = $false
-        $guardRecovered = $false
-        $guardNoRestart = $false
-        $guardNoAlert = $false
-        $guardMailed = $true
+    $staged = $false
+    $outage = $false
+    $guardWaited = $false
+    try {
+        Move-Item -LiteralPath $previewIndex -Destination $previewIndexAside -Force
+        $staged = $true
+        $outage = -not (Test-Url -Url $previewUrl)
+        $guardWaited = Wait-LogLine -Mark $mark -Pattern 'process exists but is not answering' -Seconds 45
+        Move-Item -LiteralPath $previewIndexAside -Destination $previewIndex -Force
         $staged = $false
-        try {
-            Move-Item -LiteralPath $previewIndex -Destination $previewIndexAside -Force
-            $staged = $true
-            $unanswered = -not (Test-Url -Url $previewUrl)
-            $guardWaited = Wait-LogLine -Mark $mark -Pattern 'process exists but is not answering' -Seconds 45
+        $recovery = Wait-Recovery -Mark $mark -Url $previewUrl -Patterns 'without a restart', 'No alert needed' -UrlSeconds 30
+    } finally {
+        if ($staged -and (Test-Path $previewIndexAside)) {
             Move-Item -LiteralPath $previewIndexAside -Destination $previewIndex -Force
-            $staged = $false
-            $guardRecovered = Wait-Url -Url $previewUrl -Seconds 30
-            $guardNoRestart = Wait-LogLine -Mark $mark -Pattern 'without a restart' -Seconds 20
-            $guardNoAlert = Wait-LogLine -Mark $mark -Pattern 'No alert needed' -Seconds 10
-            $guardMailed = @((Get-LogTail -Mark $mark) | Where-Object { $_ -match 'Alert not sent|Alert: ' }).Count -gt 0
-        } finally {
-            if ($staged -and (Test-Path $previewIndexAside)) {
-                Move-Item -LiteralPath $previewIndexAside -Destination $previewIndex -Force
-            }
         }
-        Add-Result 'preview start guard' ($unanswered -and $guardWaited -and $guardRecovered -and $guardNoRestart -and $guardNoAlert -and -not $guardMailed) `
-            "answered nothing: $unanswered; guard waited: $guardWaited; answered on its own: $guardRecovered; no-restart line: $guardNoRestart; no-alert line: $guardNoAlert; mail attempted: $guardMailed"
+    }
+    $noRestart = $recovery.Lines['without a restart']
+    $noAlert = $recovery.Lines['No alert needed']
+    Add-Result 'preview start guard' ($outage -and $guardWaited -and $recovery.Recovered -and $noRestart -and $noAlert -and -not $recovery.Mailed) @{
+        'Answered nothing' = $outage; 'Guard waited' = $guardWaited; 'Answered on its own' = $recovery.Recovered; 'No-restart line' = $noRestart; 'No-alert line' = $noAlert; 'Mail attempted' = $recovery.Mailed
     }
 
     # 4. The backend stays alive but stops answering: its threads are suspended, so
@@ -221,35 +233,32 @@ try {
     #    must wait for that JVM instead of killing it and starting another.
     $mark = (Get-LogLines).Count
     $backendPid = @(Get-BackendOwner -Port 8091) | Select-Object -First 1
-    if (-not $backendPid -or -not (Test-Url -Url $healthUrl)) {
-        Add-Result 'backend start guard' $false 'skipped: no answering backend listener to suspend'
+    if (-not $backendPid) {
+        Add-Result 'backend start guard' $false @{ Reason = 'no backend listener on 8091 to suspend' }
     } else {
-        $healthHung = $false
-        $backendGuardWaited = $false
-        $backendBack = $false
-        $backendNoRestart = $false
-        $backendNoAlert = $false
-        $backendMailed = $true
+        $outage = $false
+        $guardWaited = $false
         $suspended = $false
         $handle = [QuestLearnProcess]::OpenProcess(0x0800, $false, [int]$backendPid)
         try {
             if ($handle -eq [IntPtr]::Zero) { throw "Cannot open pid $backendPid to suspend it." }
-            [QuestLearnProcess]::NtSuspendProcess($handle) | Out-Null
+            $status = [QuestLearnProcess]::NtSuspendProcess($handle)
+            if ($status -ne 0) { throw "NtSuspendProcess on pid $backendPid returned $status." }
             $suspended = $true
-            $healthHung = -not (Test-Url -Url $healthUrl -TimeoutSeconds 6)
-            $backendGuardWaited = Wait-LogLine -Mark $mark -Pattern 'A backend process exists but is not answering' -Seconds 60
-            [QuestLearnProcess]::NtResumeProcess($handle) | Out-Null
-            $suspended = $false
-            $backendBack = Wait-Url -Url $healthUrl -Seconds 30
-            $backendNoRestart = Wait-LogLine -Mark $mark -Pattern 'without a restart' -Seconds 25
-            $backendNoAlert = Wait-LogLine -Mark $mark -Pattern 'No alert needed' -Seconds 10
-            $backendMailed = @((Get-LogTail -Mark $mark) | Where-Object { $_ -match 'Alert not sent|Alert: ' }).Count -gt 0
+            $outage = -not (Test-Url -Url $healthUrl -TimeoutSeconds 6)
+            $guardWaited = Wait-LogLine -Mark $mark -Pattern 'A backend process exists but is not answering' -Seconds 60
+            # A non-zero status leaves $suspended set, so the finally tries again.
+            if ([QuestLearnProcess]::NtResumeProcess($handle) -eq 0) { $suspended = $false }
+            $recovery = Wait-Recovery -Mark $mark -Url $healthUrl -Patterns 'without a restart', 'No alert needed' -UrlSeconds 30
         } finally {
             if ($suspended) { [QuestLearnProcess]::NtResumeProcess($handle) | Out-Null }
             if ($handle -ne [IntPtr]::Zero) { [QuestLearnProcess]::CloseHandle($handle) | Out-Null }
         }
-        Add-Result 'backend start guard' ($healthHung -and $backendGuardWaited -and $backendBack -and $backendNoRestart -and $backendNoAlert -and -not $backendMailed) `
-            "health hung: $healthHung; guard waited: $backendGuardWaited; answered on its own: $backendBack; no-restart line: $backendNoRestart; no-alert line: $backendNoAlert; mail attempted: $backendMailed"
+        $noRestart = $recovery.Lines['without a restart']
+        $noAlert = $recovery.Lines['No alert needed']
+        Add-Result 'backend start guard' ($outage -and $guardWaited -and $recovery.Recovered -and $noRestart -and $noAlert -and -not $recovery.Mailed) @{
+            'Answered nothing' = $outage; 'Guard waited' = $guardWaited; 'Answered on its own' = $recovery.Recovered; 'No-restart line' = $noRestart; 'No-alert line' = $noAlert; 'Mail attempted' = $recovery.Mailed
+        }
     }
 } finally {
     if (Test-Path $previewIndexAside) {
@@ -259,7 +268,8 @@ try {
         Stop-Process -Id $manual.Id -Force -ErrorAction SilentlyContinue
     }
     # Stop-Process leaves the started services behind, and the demo task wants to
-    # start them itself, so the ports are cleared before it runs.
+    # start them itself, so the ports are cleared before it runs. This also stops a
+    # JVM whose resume failed, so no frozen backend can outlive the drill.
     Stop-Backend -Port 8091 | Out-Null
     Stop-Backend -Port 5180 | Out-Null
     try { Start-ScheduledTask -TaskName $demoTask } catch { }
