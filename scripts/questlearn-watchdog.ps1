@@ -122,14 +122,14 @@ function Start-Preview {
 function Restart-Service {
     param([pscustomobject]$Service)
 
-    if ($Service.StartInProgress -and (& $Service.StartInProgress)) {
+    if (& $Service.StartInProgress) {
         Write-Log "A $($Service.DisplayName) process exists but is not answering; waiting for it to finish starting."
         $waitTimer = [System.Diagnostics.Stopwatch]::StartNew()
         while ($waitTimer.Elapsed.TotalSeconds -lt $Service.TimeoutSeconds) {
             Start-Sleep -Seconds 3
             if (& $Service.Probe) {
                 Write-Log ('{0} answered again after {1:N0} seconds, without a restart.' -f $Service.Name, $waitTimer.Elapsed.TotalSeconds)
-                return @{ Stopped = 'nothing, the start in progress was allowed to finish'; Recovered = $true; Waited = $true; Seconds = [math]::Round($waitTimer.Elapsed.TotalSeconds, 0) }
+                return @{ Stopped = 'nothing, the start in progress was allowed to finish'; Status = 'Waited'; Seconds = [math]::Round($waitTimer.Elapsed.TotalSeconds, 0) }
             }
             if (-not (& $Service.StartInProgress)) { break }
         }
@@ -147,11 +147,11 @@ function Restart-Service {
         Start-Sleep -Seconds 3
         if (& $Service.Probe) {
             Write-Log ('{0} answered again after {1:N0} seconds.' -f $Service.Name, $timer.Elapsed.TotalSeconds)
-            return @{ Stopped = $stopped; Recovered = $true; Waited = $false; Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 0) }
+            return @{ Stopped = $stopped; Status = 'Recovered'; Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 0) }
         }
     }
     Write-Log "$($Service.Name) still not answering $($Service.TimeoutSeconds) seconds after the restart."
-    return @{ Stopped = $stopped; Recovered = $false; Waited = $false; Seconds = $Service.TimeoutSeconds }
+    return @{ Stopped = $stopped; Status = 'Down'; Seconds = $Service.TimeoutSeconds }
 }
 
 # One alert for every service and every kind of message. The row supplies the names,
@@ -165,17 +165,15 @@ function Send-ServiceAlert {
         $Outcome
     )
 
-    $subject = switch ($Kind) {
-        'Restarted' { "[QuestLearn] $($Service.Name) restarted on $($env:COMPUTERNAME)" }
-        'StillDown' { "[QuestLearn] $($Service.Name) is still down on $($env:COMPUTERNAME)" }
-        'BackUp' { "[QuestLearn] $($Service.Name) back up on $($env:COMPUTERNAME)" }
-    }
+    # One table, so the subject and the first sentence cannot drift apart.
+    $wording = @{
+        Restarted = @{ Subject = 'restarted'; Sentence = 'stopped answering and was restarted successfully' }
+        StillDown = @{ Subject = 'is still down'; Sentence = 'stopped answering and is STILL DOWN after a restart attempt' }
+        BackUp = @{ Subject = 'back up'; Sentence = 'is answering again after an outage that a restart did not fix' }
+    }[$Kind]
 
-    $lines = switch ($Kind) {
-        'Restarted' { "The QuestLearn $($Service.DisplayName) stopped answering and was restarted successfully." }
-        'StillDown' { "The QuestLearn $($Service.DisplayName) stopped answering and is STILL DOWN after a restart attempt." }
-        'BackUp' { "The QuestLearn $($Service.DisplayName) is answering again after an outage that a restart did not fix." }
-    }
+    $subject = "[QuestLearn] $($Service.Name) $($wording.Subject) on $($env:COMPUTERNAME)"
+    $lines = "The QuestLearn $($Service.DisplayName) $($wording.Sentence)."
 
     if ($Service.Note) {
         $lines += ''
@@ -190,7 +188,7 @@ function Send-ServiceAlert {
     } else {
         $lines += ('Down for:    {0:N1} minute(s) before restarting' -f $MinutesDown)
         $lines += "Stopped:     $($Outcome.Stopped)"
-        $recovery = if ($Outcome.Recovered) {
+        $recovery = if ($Outcome.Status -eq 'Recovered') {
             "$($Service.RecoveredPhrase) after $($Outcome.Seconds) seconds"
         } else {
             "no answer within $($Service.TimeoutSeconds) seconds"
@@ -293,15 +291,15 @@ while ($true) {
         $minutesDown = ($now - $tracker.UnhealthySince).TotalMinutes
         Write-Log ('Restarting {0} after {1:N1} minute(s) unhealthy (attempt {2}).' -f $service.Name, $minutesDown, $tracker.Attempts)
         $outcome = Restart-Service -Service $service
-        if ($outcome.Waited) {
+        if ($outcome.Status -eq 'Waited') {
             # Nothing was stopped or started, so an outage mail would claim a restart
             # that never happened. The recovery itself is already in the log above.
             Write-Log "No alert needed: the $($service.DisplayName) was still starting and answered on its own."
         } elseif (-not $tracker.Alerted) {
-            $kind = if ($outcome.Recovered) { 'Restarted' } else { 'StillDown' }
+            $kind = if ($outcome.Status -eq 'Recovered') { 'Restarted' } else { 'StillDown' }
             Send-ServiceAlert -Service $service -Kind $kind -MinutesDown $minutesDown -Attempt $tracker.Attempts -Outcome $outcome
             $tracker.Alerted = $true
-            $tracker.AlertedWhileDown = -not $outcome.Recovered
+            $tracker.AlertedWhileDown = $outcome.Status -eq 'Down'
         } else {
             Write-Log "Already alerted about this $($service.DisplayName) outage; not emailing again."
         }
