@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -107,8 +108,88 @@ class CourseMaterialServiceTest {
         assertThat(answer.citations()).hasSize(1);
         assertThat(answer.citations().get(0).materialId()).isEqualTo(11L);
         assertThat(answer.citations().get(0).pageNumber()).isEqualTo(4);
+        verify(quota).assertCapacity(USER_ID);
         verify(quota).consume(USER_ID);
         verify(verity).ask(eq("QuestLearn: Economics"), eq(List.of(DOC_A)), eq("What changed?"));
+    }
+
+    @Test
+    void aFailedAskDoesNotSpendQuota() {
+        when(materialRepository.findByCourseIdOrderByCreatedAtDesc(COURSE_ID))
+                .thenReturn(List.of(material(11L, DOC_A, "notes.pdf", "READY")));
+        when(verity.ask(any(), anyList(), any()))
+                .thenThrow(ApiException.badGateway("The document service could not answer that question."));
+
+        assertThatThrownBy(() -> service.ask(COURSE_ID, instructor, "What changed?"))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("document service");
+
+        verify(quota).assertCapacity(USER_ID);
+        verify(quota, never()).consume(anyLong());
+    }
+
+    @Test
+    void aQuestionAboutAVanishedReadingMarksItFailedForReupload() {
+        CourseMaterial ready = material(11L, DOC_A, "notes.pdf", "READY");
+        when(materialRepository.findByCourseIdOrderByCreatedAtDesc(COURSE_ID))
+                .thenReturn(List.of(ready));
+        when(verity.ask(any(), anyList(), any()))
+                .thenThrow(ApiException.notFound("That material is no longer available."));
+        when(verity.state(DOC_A))
+                .thenThrow(ApiException.notFound("That material is no longer available."));
+
+        assertThatThrownBy(() -> service.ask(COURSE_ID, instructor, "What changed?"))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("marked for re-upload");
+
+        assertThat(ready.getStatus()).isEqualTo("FAILED");
+        assertThat(ready.getErrorMessage()).contains("upload it again");
+        verify(materialRepository).save(ready);
+        verify(quota, never()).consume(anyLong());
+    }
+
+    @Test
+    void anAskFailureThatLeavesTheDocumentsInPlaceIsRethrown() {
+        CourseMaterial ready = material(11L, DOC_A, "notes.pdf", "READY");
+        when(materialRepository.findByCourseIdOrderByCreatedAtDesc(COURSE_ID))
+                .thenReturn(List.of(ready));
+        when(verity.ask(any(), anyList(), any()))
+                .thenThrow(ApiException.notFound("That material is no longer available."));
+        when(verity.state(DOC_A)).thenReturn(new VerityAiClient.DocumentState("READY", null));
+
+        assertThatThrownBy(() -> service.ask(COURSE_ID, instructor, "What changed?"))
+                .isInstanceOf(ApiException.class)
+                .hasMessage("That material is no longer available.");
+        verify(materialRepository, never()).save(any(CourseMaterial.class));
+    }
+
+    @Test
+    void a404DuringTheStatusRefreshMarksTheRowFailedForReupload() {
+        CourseMaterial processing = material(12L, DOC_B, "chapter.pdf", "PROCESSING");
+        when(materialRepository.findByCourseIdOrderByCreatedAtDesc(COURSE_ID))
+                .thenReturn(List.of(processing));
+        when(verity.state(DOC_B))
+                .thenThrow(ApiException.notFound("That material is no longer available."));
+
+        List<CourseMaterialDto> listed = service.list(COURSE_ID, instructor, true);
+
+        assertThat(listed.get(0).status()).isEqualTo("FAILED");
+        assertThat(listed.get(0).errorMessage()).contains("upload it again");
+        verify(materialRepository).save(processing);
+    }
+
+    @Test
+    void aStatusFailureThatIsNotMissingKeepsTheLastKnownState() {
+        CourseMaterial processing = material(12L, DOC_B, "chapter.pdf", "PROCESSING");
+        when(materialRepository.findByCourseIdOrderByCreatedAtDesc(COURSE_ID))
+                .thenReturn(List.of(processing));
+        when(verity.state(DOC_B))
+                .thenThrow(ApiException.badGateway("The document service is briefly unavailable."));
+
+        List<CourseMaterialDto> listed = service.list(COURSE_ID, instructor, true);
+
+        assertThat(listed.get(0).status()).isEqualTo("PROCESSING");
+        verify(materialRepository, never()).save(any(CourseMaterial.class));
     }
 
     @Test

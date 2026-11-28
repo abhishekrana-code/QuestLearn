@@ -133,8 +133,10 @@ or `FAILED`) costs no VerityAI calls.
 - Only `READY` materials are sent. A course with none yet returns 400 with a sentence
   telling the learner to wait for processing.
 - The question is trimmed, must be at least 3 characters, and is capped at 4000.
-- Each question consumes one unit of the same `AiQuotaService` budget as the viva and
-  AI authoring. A question is an AI call regardless of which service performs it.
+- Each answered question consumes one unit of the same `AiQuotaService` budget as the
+  viva and AI authoring, and is charged only once an answer comes back, so a failed
+  call costs nobody a unit. The budget is still checked first, so an exhausted
+  learner is refused without spending an upstream request.
 - Answers carry VerityAI's `evidenceStatus`: `SUFFICIENT`, `INSUFFICIENT` or `NONE`.
 
 ### Citation shape
@@ -166,6 +168,7 @@ kept with a null `materialId` rather than trusting it as a course reading.
 | VerityAI unreachable | 503 when the connection is refused, the host is unknown or the connect timeout expires; 502 when it connects but stalls or fails mid-call. The message names the document service. |
 | VerityAI queue full (`429`) | 429, "The document service is busy. Wait a moment, then try again." |
 | Processing failed | The row shows `FAILED` and VerityAI's reason; other materials stay usable. |
+| Document deleted in VerityAI | The first question that touches it fails, marks the row `FAILED` and asks for a re-upload, so later questions no longer count it as a reading; an unfinished row is marked on its next status refresh. |
 | Session expired mid-request | The client signs in again and retries once. |
 | Conversation delete fails after an answer | Logged at debug; the learner still gets the answer. |
 

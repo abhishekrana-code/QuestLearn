@@ -211,7 +211,7 @@ needed, and pick a status code. All paths are under `/api/v1` (declared per clas
 | `list` | `GET /courses/{courseId}/materials?refresh=` | Lists readings. With `refresh=true`, unfinished rows are re-read from VerityAI and saved. |
 | `upload` | `POST /courses/{courseId}/materials` (multipart `file`) | Instructor/owner or admin. Validates the PDF, uploads it to VerityAI, stores the document id. 201. |
 | `delete` | `DELETE /courses/{courseId}/materials/{materialId}` | Removes the VerityAI document, then the row. 204. |
-| `ask` | `POST /courses/{courseId}/materials/ask` | Answers over this course's `READY` documents only; returns citations. Consumes one AI quota unit. |
+| `ask` | `POST /courses/{courseId}/materials/ask` | Answers over this course's `READY` documents only; returns citations. Charges one AI quota unit once an answer returns. |
 
 ### `ProgressController` — `/api/v1`
 
@@ -375,8 +375,8 @@ needed, and pick a status code. All paths are under `/api/v1` (declared per clas
 | `list(courseId, principal, refresh)` | View check; optional VerityAI status refresh for rows not yet `READY`/`FAILED`. |
 | `upload(courseId, principal, file)` | Manage check; rejects missing/oversized/non-PDF files before the network call; enforces the per-course cap; uploads and stores the mapping; audited. |
 | `delete(courseId, materialId, principal)` | Manage check; deletes the VerityAI document first so a failure leaves a retryable row; audited. |
-| `ask(courseId, principal, question)` | View check; trims and bounds the question; collects only `READY` document ids; consumes one AI quota unit; maps citations back to material rows. |
-| `refreshProcessing(materials)` | Best-effort status refresh. A VerityAI failure keeps the last known state rather than failing the list. |
+| `ask(courseId, principal, question)` | View check; trims and bounds the question; collects only `READY` document ids; charges one AI quota unit only after an answer returns; maps citations back to material rows. |
+| `refreshProcessing(materials)` | Best-effort status refresh. A VerityAI failure keeps the last known state rather than failing the list, except a 404, which marks the row `FAILED` with a re-upload message. |
 
 ### `VerityAiClient`
 

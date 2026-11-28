@@ -46,6 +46,34 @@ class AiQuotaServiceTest {
         assertThat(new AiQuotaService(0).hourlyLimit()).isEqualTo(1);
     }
 
+    // -------------------------------------------------- capacity check
+
+    @Test
+    void checkingCapacityDoesNotSpendASlot() {
+        AiQuotaService quota = new AiQuotaService(1, 5, Clock.systemDefaultZone());
+
+        assertThatCode(() -> quota.assertCapacity(1L)).doesNotThrowAnyException();
+        assertThat(quota.usedToday()).isZero();
+
+        quota.consume(1L);
+
+        assertThatThrownBy(() -> quota.assertCapacity(1L))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("calls per hour");
+        assertThat(quota.usedToday()).isEqualTo(1);
+    }
+
+    @Test
+    void checkingCapacityRefusesWhenTheDayIsSpentByOtherAccounts() {
+        AiQuotaService quota = new AiQuotaService(30, 1, Clock.systemDefaultZone());
+        quota.consume(1L);
+
+        assertThatThrownBy(() -> quota.assertCapacity(2L))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("today's limit");
+        assertThat(quota.usedToday()).isEqualTo(1);
+    }
+
     // ------------------------------------------------------------ daily cap
 
     @Test
