@@ -199,6 +199,31 @@ VerityAI defaults to port 8080, while the local QuestLearn backend uses 8091. If
 run on one machine, start VerityAI on another port or point `VERITY_BASE_URL` at the
 chosen one.
 
+### The live endpoint
+
+The deployment this repository talks to answers at:
+
+```properties
+VERITY_BASE_URL=https://verityai.taileb48b2.ts.net/api/v1
+```
+
+It runs on the `verityai` tailnet host behind nginx on TCP 443, which is the only
+port that answers: 8080, 8090 and 3080 are closed from the tailnet, so the application
+itself is bound to loopback or a container network. nginx presents a Let's Encrypt
+certificate for `verityai.taileb48b2.ts.net` and completes a TLS handshake only for
+that name. An SNI of the bare hostname `verityai`, or of the 100.127.224.18 address,
+is refused with a TLS `internal_error` alert (80), which Windows `curl` reports as
+`SEC_E_INTERNAL_ERROR`. That reads like a trust failure and is not one: the name is
+what the front end routes on.
+
+So the base URL has to use the tailnet name rather than the address, and it has to
+keep the `/api/v1` suffix, because the same front end serves the VerityAI app at `/`.
+`/api/v1/auth/csrf` returns 200 with a `token` and a matching `XSRF-TOKEN` cookie,
+which is what `fetchCsrf` parses. Java 21 trusts the certificate from its own store
+without an import, so no keystore change is needed. The check was repeated as
+`NT AUTHORITY\SYSTEM`, the identity the watchdog uses to start the backend, and it
+returned the same 200 and cookie.
+
 ## 8.8 Setting it up
 
 1. Start VerityAI with its PostgreSQL database and a Groq key. PDF processing needs

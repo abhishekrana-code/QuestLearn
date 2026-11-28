@@ -641,16 +641,29 @@ To turn it on:
 
 1. Start VerityAI with its own PostgreSQL/pgvector database and a Groq key. Its
    default port is 8080; QuestLearn's local backend uses 8091, so one of the two
-   needs a different port on a shared machine.
+   needs a different port on a shared machine. The tailnet deployment below is
+   reachable only through its HTTPS front on 443.
 2. Register one VerityAI account for QuestLearn. It needs no mailbox; it is only used
    by the backend. VerityAI permits one live session per account, so do not sign in
    as it elsewhere while QuestLearn is running.
 3. Put `VERITY_ENABLED=true`, `VERITY_BASE_URL`, `VERITY_SERVICE_EMAIL` and
-   `VERITY_SERVICE_PASSWORD` in `questlearn-backend/.env`, then restart the backend.
+   `VERITY_SERVICE_PASSWORD` in `questlearn-backend/.env`, with
+   `VERITY_BASE_URL=https://verityai.taileb48b2.ts.net/api/v1` for the tailnet
+   service, then restart the backend.
 4. Flyway applies `V17__course_materials.sql` on startup. A failure here is a schema
    problem, not a VerityAI problem.
 5. Sign in as the instructor who owns a course, open **Materials**, upload a PDF and wait for
    `Ready`. Ask a question and check that the answer cites a page.
+
+The live service is `https://verityai.taileb48b2.ts.net/api/v1` on the `verityai`
+tailnet host. Only 443 answers, through nginx, and the TLS front completes a handshake
+only for that tailnet name: the bare name `verityai` or the address is refused with a
+TLS `internal_error` alert that Windows `curl` shows as `SEC_E_INTERNAL_ERROR`, so a
+connection failing that way is an addressing mistake, not a certificate one. The URL
+keeps the `/api/v1` suffix. Verified in November 2026 from this machine and as
+`NT AUTHORITY\SYSTEM`, with `curl` validating the chain and with the bundled Temurin
+21, each receiving 200 and an `XSRF-TOKEN` cookie from `/api/v1/auth/csrf`; the
+watchdog starts the backend as SYSTEM, so that is the identity that matters.
 
 Uploads are PDF-only by name and signature, capped at 25 MB and 20 per course by
 default. Questions are charged to the same `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT` quota
