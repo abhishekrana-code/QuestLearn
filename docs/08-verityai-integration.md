@@ -105,7 +105,10 @@ QuestLearn backend against one service account.
 The password is never logged. A failed sign-in logs the HTTP status only. A sign-in
 rejected with 401 or 403 is reported as a credential problem rather than an outage,
 and a 60 second negative cache stops the next requests from trying again, so one
-wrong password cannot turn every poll into another login attempt.
+wrong password cannot turn every poll into another login attempt. An explicit check is
+still available: `POST /api/v1/admin/verity/verify` (admin only) clears that cache,
+signs in through the same client and answers `{ ok, reason, detail, baseUrl }`,
+so a rejected password is visible before the next upload rather than after it.
 
 ## 8.5 Endpoints
 

@@ -27,9 +27,9 @@
 #
 # The password is read from the environment only, never from a parameter: a
 # parameter would put it in the process command line for anyone to read. When
-# QUESTLEARN_PASSWORD is unset, DEMO_PASSWORD is read through questlearn-common,
-# from the gitignored questlearn-backend\.env that the seeder also uses. Nothing
-# here prints a password, a token, a cookie or a login response body.
+# QUESTLEARN_PASSWORD is unset, DEMO_PASSWORD is read through questlearn-common
+# from the same gitignored .env files the seeder uses, with the root one winning.
+# Nothing here prints a password, a token, a cookie or a login response body.
 #
 # Course materials are checked only when VERITY_ENABLED is true. VERITY_BASE_URL,
 # VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD come from the environment or
@@ -425,46 +425,51 @@ function Get-ShellProblem {
 
 function Get-LoginPassword {
     if ($env:QUESTLEARN_PASSWORD) { return $env:QUESTLEARN_PASSWORD }
-    $envFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'questlearn-backend\.env'
-    if (-not (Test-Path $envFile)) { return '' }
-    try {
-        $config = Read-DotEnv $envFile
-        return [string]$config['DEMO_PASSWORD']
-    } catch {
-        return ''
-    }
+    # The same lookup order the backend uses for its own settings: the root .env wins.
+    return [string](Get-ConfigSetting 'DEMO_PASSWORD' '')
 }
 
 # A real sign-in through the public URL, using the ordinary login route. The
-# token is used once for /auth/me to prove it is accepted, then dropped; it is
-# never printed and never written to the log.
+# token proves /auth/me accepts it, and an admin token is reused once to have the
+# backend verify the VerityAI service account; it is never printed or logged.
 function Test-PublicLogin {
     param([string]$Email, [string]$Password)
 
     $body = @{ email = $Email; password = $Password } | ConvertTo-Json -Compress
     $login = Invoke-Probe -Uri (Join-Url $PublicUrl '/api/v1/auth/login') -Method Post -Body $body
     $Password = $null
+    $result = [pscustomobject]@{ Status = 'FAIL'; Detail = ''; Token = ''; Role = '' }
 
     if ($login.Ok) {
         $token = $null
         try { $token = ($login.Content | ConvertFrom-Json).token } catch { $token = $null }
         if (-not $token) {
-            return [pscustomobject]@{ Status = 'FAIL'; Detail = 'login answered 200 without a token' }
+            $result.Detail = 'login answered 200 without a token'
+            return $result
         }
         $me = Invoke-Probe -Uri (Join-Url $PublicUrl '/api/v1/auth/me') -Headers @{ Authorization = "Bearer $token" }
-        $token = $null
         if ($me.Ok) {
-            return [pscustomobject]@{ Status = 'PASS'; Detail = ("login and /auth/me accepted in {0} ms" -f ($login.Ms + $me.Ms)) }
+            $role = ''
+            try { $role = [string]($me.Content | ConvertFrom-Json).role } catch { $role = '' }
+            $result.Status = 'PASS'
+            $result.Detail = ("login and /auth/me accepted in {0} ms" -f ($login.Ms + $me.Ms))
+            $result.Token = $token
+            $result.Role = $role
+            return $result
         }
-        return [pscustomobject]@{ Status = 'FAIL'; Detail = "the token was not accepted by /auth/me ($($me.Detail))" }
+        $result.Detail = "the token was not accepted by /auth/me ($($me.Detail))"
+        return $result
     }
     if ($login.StatusCode -eq 401) {
-        return [pscustomobject]@{ Status = 'FAIL'; Detail = 'the public URL rejected the configured credentials' }
+        $result.Detail = 'the public URL rejected the configured credentials'
+        return $result
     }
     if ($login.StatusCode -eq 429) {
-        return [pscustomobject]@{ Status = 'FAIL'; Detail = 'login throttled (HTTP 429); wait out LOGIN_LOCK_MINUTES and retry' }
+        $result.Detail = 'login throttled (HTTP 429); wait out LOGIN_LOCK_MINUTES and retry'
+        return $result
     }
-    return [pscustomobject]@{ Status = 'FAIL'; Detail = "$($login.Detail) at $PublicUrl/api/v1/auth/login" }
+    $result.Detail = "$($login.Detail) at $PublicUrl/api/v1/auth/login"
+    return $result
 }
 
 # --------------------------------------------------------------- the run ----
@@ -537,6 +542,7 @@ $backendMs = $null
 $frontendMs = $null
 $publicMs = $null
 $startedStack = $false
+$auth = $null
 
 try {
     Write-Step 'Standby prevention'
@@ -647,16 +653,15 @@ try {
         Complete-Check 'Authentication Verification' $auth.Status $auth.Detail
     }
 
-    # F. Course materials, only when the deployment has them switched on. An
-    # unauthenticated CSRF request proves DNS, the TLS name, the certificate and
-    # that the service answers, without spending the service account's one live
-    # session or sending its password. It cannot prove the password: that needs a
-    # login, which would invalidate the running backend's session, so only empty
-    # credentials are caught here and a wrong password waits for the first upload.
+    # F. Course materials, only when the deployment has them switched on. With an
+    # admin account the backend re-signs in through its own client, which keeps the
+    # service account's one live session in the process that owns it and reports a
+    # rejected password. Without one, the unauthenticated CSRF probe proves only
+    # that the service is reachable, so the row is SKIPPED rather than PASS.
     Write-Step 'Course materials (VerityAI)'
     $verityEnabled = ((Get-ConfigSetting 'VERITY_ENABLED' 'false')).Trim().ToLowerInvariant() -eq 'true'
     if (-not $verityEnabled) {
-        Complete-Check 'VerityAI Reachability' 'SKIPPED' 'VERITY_ENABLED is not true, so course materials are off'
+        Complete-Check 'VerityAI Service' 'SKIPPED' 'VERITY_ENABLED is not true, so course materials are off'
     } else {
         $problem = ''
         $verityBase = Get-ConfigSetting 'VERITY_BASE_URL' 'http://localhost:8080/api/v1'
@@ -667,24 +672,38 @@ try {
             catch { $problem = $_.Exception.Message }
         }
         if ($problem) {
-            Complete-Check 'VerityAI Reachability' 'FAIL' $problem
+            Complete-Check 'VerityAI Service' 'FAIL' $problem
         } else {
-            $csrfUrl = Join-Url $verityBase '/auth/csrf'
-            $verityCheck = {
-                param($probe)
-                $token = $null
-                try { $token = ($probe.Content | ConvertFrom-Json).token } catch { $token = $null }
-                if (-not $token) { return 'the CSRF endpoint answered without a token' }
-                if (-not (@($probe.Headers['Set-Cookie']) -match 'XSRF-TOKEN=')) {
-                    return 'the CSRF endpoint did not set an XSRF-TOKEN cookie'
+            $verdict = $null
+            $verdictMs = 0
+            if ($auth -and $auth.Role -eq 'ADMIN') {
+                $verify = Invoke-Probe -Uri (Join-Url $BackendUrl '/api/v1/admin/verity/verify') -Method Post -Headers @{ Authorization = "Bearer $($auth.Token)" }
+                $verdictMs = $verify.Ms
+                if ($verify.Ok) {
+                    try { $verdict = $verify.Content | ConvertFrom-Json } catch { $verdict = $null }
                 }
-                return ''
             }
-            $verity = Invoke-ProbeWithRetry -Uri $csrfUrl -Label 'verityai' -Validate $verityCheck
-            if ($verity.Ok) {
-                Complete-Check 'VerityAI Reachability' 'PASS' ("CSRF handshake in {0} ms at {1}" -f $verity.Ms, $verityBase)
+            if ($verdict) {
+                $row = Get-VerityVerdict -Verdict $verdict -ElapsedMs $verdictMs
+                Complete-Check 'VerityAI Service' $row.Status $row.Detail
             } else {
-                Complete-Check 'VerityAI Reachability' 'FAIL' (Format-ProbeFailure $verity $csrfUrl)
+                $csrfUrl = Join-Url $verityBase '/auth/csrf'
+                $verityCheck = {
+                    param($probe)
+                    $token = $null
+                    try { $token = ($probe.Content | ConvertFrom-Json).token } catch { $token = $null }
+                    if (-not $token) { return 'the CSRF endpoint answered without a token' }
+                    if (-not (@($probe.Headers['Set-Cookie']) -match 'XSRF-TOKEN=')) {
+                        return 'the CSRF endpoint did not set an XSRF-TOKEN cookie'
+                    }
+                    return ''
+                }
+                $reachable = Invoke-ProbeWithRetry -Uri $csrfUrl -Label 'verityai' -Validate $verityCheck
+                if ($reachable.Ok) {
+                    Complete-Check 'VerityAI Service' 'SKIPPED' 'reachable, but the service credentials were not verified: give the preflight an admin QUESTLEARN_EMAIL and QUESTLEARN_PASSWORD'
+                } else {
+                    Complete-Check 'VerityAI Service' 'FAIL' (Format-ProbeFailure $reachable $csrfUrl)
+                }
             }
         }
     }
@@ -745,7 +764,7 @@ if ($failed.Count -gt 0) {
             'Public URL Accessibility' { Write-Host '  - Run: tailscale funnel status; if it is not registered, tailscale funnel --bg 5180.' }
             'Login Page Accessibility' { Write-Host '  - The public route is not served: check the Funnel first, then npm run publish.' }
             'Authentication Verification' { Write-Host '  - Check QUESTLEARN_EMAIL and QUESTLEARN_PASSWORD; reset the demo password from /admin if it changed.' }
-            'VerityAI Reachability' { Write-Host '  - Course materials are on but the check failed: confirm VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD are set, VERITY_BASE_URL is the tailnet name plus /api/v1, and the service is running; see docs\07 section 7.9.' }
+            'VerityAI Service' { Write-Host '  - Course materials are on but the check failed: confirm VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD, that VERITY_BASE_URL is the tailnet name plus /api/v1, and that the service is running; see docs\07 section 7.9.' }
             default { Write-Host "  - $($result.Check): $($result.Detail)" }
         }
     }

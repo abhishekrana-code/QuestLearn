@@ -209,6 +209,71 @@ class VerityAiClientTest {
     }
 
     @Test
+    void verifySignsInAgainThroughTheSameClient() {
+        expectLogin();
+
+        VerityAiClient.Verification verdict = client.verify();
+
+        assertThat(verdict.ok()).isTrue();
+        assertThat(verdict.reason()).isEqualTo("ok");
+        assertThat(verdict.baseUrl()).isEqualTo(BASE);
+        server.verify();
+    }
+
+    @Test
+    void verifySignsInAgainEvenWhenTheNegativeCacheIsWarm() {
+        server.expect(requestTo(BASE + "/auth/login"))
+                .andExpect(method(POST))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+        expectLogin();
+
+        assertThatThrownBy(() -> client.state(UUID.fromString(DOCUMENT)))
+                .isInstanceOf(ApiException.class);
+
+        VerityAiClient.Verification verdict = client.verify();
+
+        assertThat(verdict.ok()).isTrue();
+        server.verify();
+    }
+
+    @Test
+    void verifyReportsRejectedCredentials() {
+        server.expect(requestTo(BASE + "/auth/login"))
+                .andExpect(method(POST))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+
+        VerityAiClient.Verification verdict = client.verify();
+
+        assertThat(verdict.ok()).isFalse();
+        assertThat(verdict.reason()).isEqualTo("credentials");
+        assertThat(verdict.detail()).contains("rejected this server's credentials");
+        server.verify();
+    }
+
+    @Test
+    void verifyReportsAnUnreachableService() {
+        server.expect(requestTo(BASE + "/auth/login"))
+                .andExpect(method(POST))
+                .andRespond(withException(new ConnectException("Connection refused")));
+
+        VerityAiClient.Verification verdict = client.verify();
+
+        assertThat(verdict.ok()).isFalse();
+        assertThat(verdict.reason()).isEqualTo("unreachable");
+    }
+
+    @Test
+    void verifyReportsAnUnconfiguredClientWithoutCallingOut() {
+        VerityAiClient unconfigured = new VerityAiClient(RestClient.builder(), new ObjectMapper(),
+                true, BASE, "service@questlearn.test", "", 1024);
+
+        VerityAiClient.Verification verdict = unconfigured.verify();
+
+        assertThat(verdict.ok()).isFalse();
+        assertThat(verdict.reason()).isEqualTo("not-configured");
+    }
+
+    @Test
     void aRefusedConnectionIsA503NotAGenericError() {
         expectLogin();
         server.expect(requestTo(BASE + "/documents/" + DOCUMENT + "/status"))

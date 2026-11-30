@@ -11,6 +11,7 @@ import com.questlearn.dto.UpdateRoleRequest;
 import com.questlearn.dto.UserDto;
 import com.questlearn.service.AdminService;
 import com.questlearn.service.TelemetryService;
+import com.questlearn.service.VerityAiClient;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -39,6 +40,7 @@ public class AdminController {
 
     private final AdminService adminService;
     private final TelemetryService telemetryService;
+    private final VerityAiClient verityClient;
 
     @GetMapping("/users")
     @Operation(summary = "One page of accounts, optionally filtered by name or email")
@@ -113,5 +115,15 @@ public class AdminController {
     @Operation(summary = "Uptime, request counts, tail latency and the recent server errors")
     public AdminTelemetryDto telemetry() {
         return telemetryService.snapshot();
+    }
+
+    /**
+     * Verifies the VerityAI service account from the process that holds its one
+     * session, and reports the outcome in the body instead of as an error.
+     */
+    @PostMapping("/verity/verify")
+    @Operation(summary = "Verify the VerityAI service account by signing in again")
+    public VerityAiClient.Verification verifyVerity() {
+        return verityClient.verify();
     }
 }

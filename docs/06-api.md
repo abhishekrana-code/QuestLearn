@@ -205,6 +205,7 @@ answered with a generic sentence plus the request id.
 | POST | `/admin/demo-password/rotate` | admin | 200 `DemoPasswordRotation` |
 | GET | `/admin/stats` | admin | 200 `AdminStatsDto` |
 | GET | `/admin/telemetry` | admin | 200 `AdminTelemetryDto` |
+| POST | `/admin/verity/verify` | admin | 200 verification object |
 | PUT | `/media/uploads/{name}` | public (signed) | 201 |
 | GET | `/media/videos/{name}` | public | 200 file (disk) / 302 (S3) |
 
@@ -640,6 +641,7 @@ Every endpoint in this group is **admin** except the node-progress reset, which 
 | `POST /admin/demo-password/rotate` | — | 200 `DemoPasswordRotation`: `{ password, accounts }`. Rewrites every demo account to a new shared password and shows it once. 400 when no demo accounts exist. Audited. |
 | `GET /admin/stats` | — | 200 `AdminStatsDto`: `{ totalUsers, students, instructors, admins, courses, publishedCourses }`. |
 | `GET /admin/telemetry` | — | 200 `AdminTelemetryDto`: `{ uptimeSeconds, requests, serverErrors, p50Ms, p95Ms, p99Ms, recentErrors[] }`. Counted from process start, not over a rolling window. |
+| `POST /admin/verity/verify` | — | 200 `{ ok, reason, detail, baseUrl }`. Signs in to VerityAI again through the backend's own client, so the service account keeps one session, and always answers 200 with the verdict; `reason` is `ok`, `credentials`, `unreachable` or `not-configured`. |
 
 `ServerErrorDto` is `{ at, requestId, method, path, status, message, durationMs }`.
 The request id matches the `X-Request-Id` header and the log line, so the admin card

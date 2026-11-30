@@ -118,6 +118,33 @@ public class VerityAiClient {
     }
 
     /**
+     * Signs in again through this client's own session and reports the outcome.
+     *
+     * <p>VerityAI allows one live session per account, so the check has to run in
+     * the backend that owns that session, not in a separate process. A rejected
+     * password leaves the previous session alone, because no new one was issued.
+     * A malformed answer surfaces as a 500, as it does for every other call.</p>
+     */
+    public Verification verify() {
+        if (!isConfigured()) {
+            return new Verification(false, "not-configured",
+                    "Course materials are not configured on this server.", baseUrl);
+        }
+        try {
+            synchronized (sessionLock) {
+                // A fixed password must not stay hidden behind the negative cache.
+                credentialsRejectedAt = null;
+                login();
+            }
+            return new Verification(true, "ok", "Signed in and read a CSRF token.", baseUrl);
+        } catch (CredentialsRejectedException ex) {
+            return new Verification(false, "credentials", ex.getMessage(), baseUrl);
+        } catch (ApiException ex) {
+            return new Verification(false, "unreachable", ex.getMessage(), baseUrl);
+        }
+    }
+
+    /**
      * Uploads one PDF and returns its VerityAI id and initial processing status.
      */
     public UploadedDocument upload(String filename, byte[] bytes) {
@@ -372,9 +399,16 @@ public class VerityAiClient {
 
     /** A rejected service account is a configuration fault, not an outage. */
     private ApiException credentialsRejected() {
-        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+        return new CredentialsRejectedException(
                 "The course materials service rejected this server's credentials. "
                         + "An administrator needs to check VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD.");
+    }
+
+    /** Sign-in refused the credentials rather than the service being down. */
+    static class CredentialsRejectedException extends ApiException {
+        CredentialsRejectedException(String message) {
+            super(HttpStatus.SERVICE_UNAVAILABLE, message);
+        }
     }
 
     /**
@@ -568,5 +602,12 @@ public class VerityAiClient {
     }
 
     public record Answer(String content, String evidenceStatus, List<Citation> citations) {
+    }
+
+    /**
+     * The outcome of a credential check: safe to hand to an administrator, and
+     * enough for a preflight to tell a rejected password from an outage.
+     */
+    public record Verification(boolean ok, String reason, String detail, String baseUrl) {
     }
 }

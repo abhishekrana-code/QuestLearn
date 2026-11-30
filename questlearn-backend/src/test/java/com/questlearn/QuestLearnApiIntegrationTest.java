@@ -679,6 +679,18 @@ class QuestLearnApiIntegrationTest {
     }
 
     @Test
+    void verifyingVerityAiRequiresAnAdmin() throws Exception {
+        mvc.perform(post("/api/v1/admin/verity/verify"))
+                .andExpect(status().isUnauthorized());
+
+        // A learner's real token reaches the filter but not the method: the check
+        // lives on the controller, so no service call is made on their behalf.
+        mvc.perform(post("/api/v1/admin/verity/verify")
+                        .header("Authorization", "Bearer " + studentToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void theAccountListIsPagedRatherThanWhole() throws Exception {
         String adminToken = login("admin@it.test");
         // Three fixture accounts: registrar, teacher, learner.
