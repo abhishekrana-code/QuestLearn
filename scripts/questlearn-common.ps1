@@ -198,6 +198,26 @@ function Wait-BackendHealth {
 # terminating error while ErrorActionPreference is Stop. A one-line batch file with
 # both streams redirected keeps that out of PowerShell, and avoids Start-Process
 # re-quoting arguments until the space in "C:\Program Files\..." splits the command.
+# Maps the backend's VerityAI verification verdict to a preflight row. It lives
+# here, rather than inside the preflight, so the branches can be tested without
+# running a whole preflight run. The caller only passes a parsed verdict.
+function Get-VerityVerdict {
+    param($Verdict, [int]$ElapsedMs = 0)
+    if ($Verdict.ok) {
+        return [pscustomobject]@{
+            Status = 'PASS'
+            Detail = ('signed in through the backend in {0} ms at {1}' -f $ElapsedMs, $Verdict.baseUrl)
+        }
+    }
+    if ($Verdict.reason -eq 'credentials') {
+        return [pscustomobject]@{
+            Status = 'FAIL'
+            Detail = 'the backend rejected the service account: check VERITY_SERVICE_EMAIL and VERITY_SERVICE_PASSWORD'
+        }
+    }
+    return [pscustomobject]@{ Status = 'FAIL'; Detail = [string]$Verdict.detail }
+}
+
 function Invoke-CmdLine {
     param(
         [string]$Arguments,

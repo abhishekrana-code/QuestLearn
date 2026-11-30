@@ -664,6 +664,7 @@ when Groq itself fails. A per-account hourly quota (`AI_HOURLY_LIMIT`, default 3
 | `GET` | `/admin/stats` | Admin | Platform counters |
 | `GET` | `/admin/audit` | Admin | Last 50 privileged actions, newest first |
 | `GET` | `/admin/telemetry` | Admin | Uptime, requests served, p50/p95/p99 latency and the last 10 server errors |
+| `POST` | `/admin/verity/verify` | Admin | Signs in to VerityAI again and reports whether the service account works |
 
 Password changes (`PATCH /auth/password`) return a fresh token: the caller stays signed
 in while every other session for that account is revoked.

@@ -98,7 +98,7 @@ no secret values.
 | `RetryDelaySeconds` | `QUESTLEARN_PREFLIGHT_RETRY_DELAY` | 3 |
 | `LogPath` | `QUESTLEARN_PREFLIGHT_LOG` | `logs\preflight.log` |
 | `Email` | `QUESTLEARN_EMAIL` | none, so sign-in is SKIPPED |
-| `Password` | `QUESTLEARN_PASSWORD` | none, then `DEMO_PASSWORD` from `questlearn-backend\.env` |
+| `Password` | `QUESTLEARN_PASSWORD` | none, then `DEMO_PASSWORD` from the `.env` files the backend reads (the root one wins) |
 
 Each value can also be passed as a parameter. The password deliberately has no
 parameter: it would land in the process command line. Without both an email and a
@@ -114,7 +114,7 @@ password, the sign-in check says SKIPPED rather than guessing.
 | Public URL Accessibility | DNS, TLS, timeout or HTTP failure at the Funnel root | `tailscale funnel status`, then `tailscale funnel --bg 5180` |
 | Login Page Accessibility | `/login` was not served through the Funnel | check the Funnel first, then `npm run publish` |
 | Authentication Verification | the public login rejected the credentials, was throttled, or the token failed `/auth/me` | check the email and password; reset the demo password from `/admin` if it changed |
-| VerityAI Reachability | `VERITY_ENABLED=true` and VerityAI did not answer its CSRF endpoint, or the credentials are empty | check `VERITY_BASE_URL` (tailnet name plus `/api/v1`) and that the service is running; SKIPPED when materials are off |
+| VerityAI Service | `VERITY_ENABLED=true` and the backend could not sign in to VerityAI: rejected credentials, no answer, or empty settings | check `VERITY_SERVICE_EMAIL`/`VERITY_SERVICE_PASSWORD`, `VERITY_BASE_URL` (tailnet name plus `/api/v1`) and that the service is running; SKIPPED when materials are off, or when no admin account is configured and only reachability could be proven |
 
 The public checks confirm the Funnel serves the app shell and that a real sign-in
 works; they do not click through pages, so the rendered page still deserves a look in
@@ -343,6 +343,9 @@ mvn verify
 
 # One class while iterating.
 mvn -Dtest=VivaGraderTest test
+
+# The admin controller slice, including the VerityAI verification endpoint.
+mvn -Dtest=AdminControllerTest test
 ```
 
 The integration class is `QuestLearnApiIntegrationTest`, annotated with
@@ -363,12 +366,32 @@ instructor, course, nodes and quiz, so it does not depend on the demo seed.
 reads the Surefire XML and fails if the class is missing, skipped, or reports fewer
 than ten tests. A green CI backend job means the PostgreSQL suite really ran.
 
-At the time of writing the backend suite is **243 tests across 30 test classes**
-(unit plus PostgreSQL, 69 of them skipped locally because `IT_DB_URL` is unset). It
+At the time of writing the backend suite is **260 tests across 31 test classes**
+(unit plus PostgreSQL, 70 of them skipped locally because `IT_DB_URL` is unset). It
 covers grading, gamification arithmetic, deadline resolution, viva parsing and
-concurrency, quotas, telemetry, media storage, auth, admin rules, announcement
-visibility, course-material mapping and the VerityAI HTTP client, and the end-to-end
-API. CI is the run that proves the PostgreSQL suite.
+concurrency, quotas, telemetry, media storage, auth, admin rules and the admin
+controller contract, announcement visibility, course-material mapping and the
+VerityAI HTTP client, and the end-to-end API. `AdminControllerTest` is a MockMvc
+slice over the admin endpoints, so it pins the VerityAI verification response
+without starting the whole application. CI is the run that proves the PostgreSQL
+suite.
+
+### Script tests (Pester)
+
+The preflight's pure helpers live in `scripts/questlearn-common.ps1` and have a
+Pester suite. It needs Pester 3.4 or newer and nothing else: no database, no running
+services and no `.env` values.
+
+```powershell
+powershell -NoProfile -Command "Invoke-Pester scripts\questlearn-common.Tests.ps1 -EnableExit"
+```
+
+`-EnableExit` makes the command exit non-zero when a test fails, so it can run
+unattended. At the time of writing there are **4 tests**, covering the mapping from
+a VerityAI verification verdict to a preflight row: a successful sign-in, a rejected
+service account, an outage and a backend with course materials switched off. The
+preflight run itself is checked by running it; these tests pin the branch decisions
+without starting one.
 
 ### Frontend unit tests
 
@@ -381,7 +404,7 @@ npx vitest run src/services/deadlines.test.js
 
 Vitest runs in jsdom. Playwright owns `e2e/`, and `vite.config.js` excludes that folder
 from Vitest so the two runners never collect each other's specs. At the time of
-writing there are **56 unit tests**. They cover the change-password dialog, the
+writing there are **57 unit tests across 12 files**. They cover the change-password dialog, the
 verification banner, formatted text escaping, the deadline panel, MCQ selection, the
 quiz editor's JSON round-trip, dialog focus, deadline helpers, media URL detection,
 CSV quoting, the verification page and the course-materials page.
@@ -669,10 +692,12 @@ keeps the `/api/v1` suffix. Verified in November 2026 from this machine and as
 21, each receiving 200 and an `XSRF-TOKEN` cookie from `/api/v1/auth/csrf`; the
 watchdog starts the backend as SYSTEM, so that is the identity that matters.
 
-The preflight check is reachability only. It never signs in, because a second login
-would invalidate the running backend's session, so it catches a stopped service, a
-wrong URL or empty credentials but not a wrong password, which only shows up on the
-first upload.
+The preflight check signs in through the backend, not through a second client. With an
+admin account it calls `POST /api/v1/admin/verity/verify`, which re-logs the one service
+account inside the process that owns its session, so a rejected password, a stopped
+service, a wrong URL and empty credentials all fail the run. Without an admin account it
+falls back to the unauthenticated CSRF probe and reports SKIPPED when only reachability
+could be proven.
 
 Uploads are PDF-only by name and signature, capped at 25 MB and 20 per course by
 default. Answered questions are charged to the same `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT`
@@ -692,7 +717,7 @@ Verify the integration at four levels:
 
 | Level | Command or action |
 | --- | --- |
-| Preflight | `scripts\questlearn-preflight.ps1`, which probes the VerityAI CSRF endpoint only when `VERITY_ENABLED=true` |
+| Preflight | `scripts\questlearn-preflight.ps1`, which has the backend verify the service account when it can sign in as an admin, and otherwise probes the CSRF endpoint when `VERITY_ENABLED=true` |
 | Unit | `mvn -Dtest=VerityAiClientTest,CourseMaterialServiceTest test` |
 | Frontend | `npm test` (includes `CourseMaterials.test.jsx`) |
 | Live | Upload one PDF, wait for `Ready`, ask a question whose answer is on a known page, then delete the material and confirm it disappears from VerityAI too. |
