@@ -126,6 +126,48 @@ class EmailVerificationServiceTest {
     }
 
     @Test
+    void aPublicRequestMailsOnlyAnUnconfirmedAccount() {
+        User user = user(7L, "verify@questlearn.dev");
+        when(userRepository.findByEmailIgnoreCase("verify@questlearn.dev"))
+                .thenReturn(Optional.of(user));
+
+        service.request("VERIFY@questlearn.dev");
+
+        verify(mailService).sendEmailVerification(eq(user), any(), any());
+        verify(tokenRepository).save(any(EmailVerificationToken.class));
+        verify(tokenRepository).invalidateAllForUser(eq(7L), any(Instant.class));
+    }
+
+    @Test
+    void aPublicRequestSaysNothingAboutVerifiedOrUnknownAddresses() {
+        User confirmed = user(7L, "done@questlearn.dev");
+        confirmed.setEmailVerified(true);
+        when(userRepository.findByEmailIgnoreCase("done@questlearn.dev"))
+                .thenReturn(Optional.of(confirmed));
+        when(userRepository.findByEmailIgnoreCase("ghost@questlearn.dev"))
+                .thenReturn(Optional.empty());
+
+        service.request("done@questlearn.dev");
+        service.request("ghost@questlearn.dev");
+
+        verify(mailService, never()).sendEmailVerification(any(), any(), any());
+        verify(tokenRepository, never()).save(any());
+    }
+
+    @Test
+    void aFailedPublicSendKeepsTheOlderLink() {
+        User user = user(7L, "verify@questlearn.dev");
+        when(userRepository.findByEmailIgnoreCase("verify@questlearn.dev"))
+                .thenReturn(Optional.of(user));
+        when(mailService.sendEmailVerification(any(), any(), any())).thenReturn(false);
+
+        service.request("verify@questlearn.dev");
+
+        verify(tokenRepository, never()).save(any());
+        verify(tokenRepository, never()).invalidateAllForUser(any(), any());
+    }
+
+    @Test
     void aConfirmedAccountCannotResend() {
         User user = user(7L, "verify@questlearn.dev");
         user.setEmailVerified(true);

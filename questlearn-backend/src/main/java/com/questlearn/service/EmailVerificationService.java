@@ -22,9 +22,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Issues and redeems the link that proves an address belongs to its owner.
  *
- * <p>Verification is deliberately soft. An unconfirmed account keeps every
- * permission it had; the only difference is a dashboard reminder. That means a
- * school with no mail provider, or a provider having a bad day, can still teach.</p>
+ * <p>Login is refused until the address is confirmed, so a new sign-up cannot be
+ * used to probe whether an address already has an account. Seeded demo accounts,
+ * bootstrapped admins and accounts created by an administrator start confirmed.</p>
  *
  * <p>Tokens follow the reset-link rules: 32 random bytes, only their SHA-256 hash
  * at rest, absolute expiry, single use through a conditional claim, and a newer
@@ -63,26 +63,45 @@ public class EmailVerificationService {
      * Creates a fresh link and mails it. Used both by sign-up and by an explicit
      * resend; the caller decides whether the per-account throttle applies.
      *
-     * @return whether the mail transport accepted the message. The token row is
-     *         written either way, but a caller inside a transaction can throw on
-     *         {@code false} and let the whole change roll back, which keeps the
-     *         previous link working when delivery failed.
+     * <p>The mail goes out before the token is written, so a transport failure
+     * returns {@code false} without touching the link the learner already has.</p>
+     *
+     * @return whether the mail transport accepted the message.
      */
     @Transactional
     public boolean issue(User user) {
         Instant now = Instant.now();
-        // A new link supersedes older ones, so a forwarded email stops working.
-        tokenRepository.invalidateAllForUser(user.getId(), now);
-
         String rawToken = OneTimeTokens.mint();
+        if (!mailService.sendEmailVerification(user, rawToken, tokenTtl)) {
+            return false;
+        }
+        // A delivered link supersedes older ones, so a forwarded email stops working.
+        tokenRepository.invalidateAllForUser(user.getId(), now);
         tokenRepository.save(EmailVerificationToken.builder()
                 .user(user)
                 .tokenHash(OneTimeTokens.sha256(rawToken))
                 .createdAt(now)
                 .expiresAt(now.plus(tokenTtl))
                 .build());
+        return true;
+    }
 
-        return mailService.sendEmailVerification(user, rawToken, tokenTtl);
+    /**
+     * Asks for a new link from a signed-out browser. Only an existing, unconfirmed
+     * account receives mail; a verified or unknown address, and a transport failure,
+     * all get the same silent answer. The throttle applies to every address, so even
+     * the 429 cannot be used to test whether an account exists.
+     */
+    @Transactional
+    public void request(String email) {
+        String normalised = Emails.normalise(email);
+        if (!allowRequest(normalised)) {
+            throw ApiException.tooManyRequests(
+                    "Too many confirmation emails for this address. Try again in an hour.");
+        }
+        userRepository.findByEmailIgnoreCase(normalised)
+                .filter(user -> !user.isEmailVerified())
+                .ifPresent(this::issue);
     }
 
     /**

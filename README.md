@@ -101,6 +101,8 @@ startup, so no shell exports are needed:
 DB_URL=jdbc:postgresql://localhost:5432/questlearn
 DB_USERNAME=postgres
 DB_PASSWORD=your_password
+# Required. There is no committed default: startup fails without it.
+JWT_SECRET=replace-with-openssl-rand-base64-48
 ```
 
 Environment variables still take precedence over the file when both are set.
@@ -471,12 +473,13 @@ All routes are under `/api/v1`. Protected routes need `Authorization: Bearer <to
 
 | Method | Path | Access | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/auth/register` | public | Register a `STUDENT` or `INSTRUCTOR` |
+| `POST` | `/auth/register` | public | Register a `STUDENT` or `INSTRUCTOR` (202, no session) |
 | `POST` | `/auth/login` | public | Returns JWT + profile |
 | `GET` | `/auth/me` | authenticated | Live XP / level / streak |
 | `POST` | `/auth/password-reset/request` | public | Start a reset; always the same 202 answer |
 | `POST` | `/auth/password-reset/confirm` | public | Redeem a reset token and set the new password |
 | `POST` | `/auth/verify-email` | public | Confirm an address using the link token |
+| `POST` | `/auth/verify-email/request` | public | Ask for a new confirmation link; always the same 202 answer |
 | `POST` | `/auth/verify-email/resend` | authenticated | Send a fresh confirmation link to your own address |
 | `PATCH` | `/auth/password` | authenticated | Change your own password (returns a fresh token) |
 | `PATCH` | `/auth/notification-preferences` | authenticated | Turn the daily deadline digest on or off (`{"deadlineEmails": false}`) |
@@ -511,29 +514,31 @@ the default `auto` uses Resend when `RESEND_API_KEY` is set, SMTP when `MAIL_HOS
 is set, and otherwise writes the message to the server log. Asking for a provider
 that is not configured fails at startup rather than silently dropping mail.
 
-A new sign-up gets a confirmation link alongside its session. The link carries a
-32-byte token; only its SHA-256 hash is stored in `email_verification_tokens`, it
-expires after 48 hours (`VERIFICATION_TOKEN_HOURS`), and redeeming it claims the row
-with a conditional `UPDATE` so it works once. Asking for another link supersedes
-the earlier one. Resends are capped at 3 per account per rolling hour
-(`VERIFICATION_MAX_PER_HOUR`).
+A new sign-up gets a confirmation link and no session. **Sign-in is refused until
+the link is opened**, and the refusal is the same `401 Invalid email or password` as
+a wrong password, so registering an address cannot reveal whether it already had an
+account. The link carries a 32-byte token; only its SHA-256 hash is stored in
+`email_verification_tokens`, it expires after 48 hours (`VERIFICATION_TOKEN_HOURS`),
+and redeeming it claims the row with a conditional `UPDATE` so it works once.
 
-A resend is only reported as sent when the mail transport accepted it: a failed
-delivery answers **502** with the reason, and the token change is rolled back so the
-link the learner already has keeps working. A failure that looks transient (the host
-did not resolve, a connection was refused or reset, or an attempt timed out) is
-retried once after half a second, and each SMTP attempt is capped by
-`MAIL_SMTP_TIMEOUT_MS` (10 seconds by default), so a brief network hiccup does not
-lose the link. Sign-up deliberately ignores the same failure, so a mail outage cannot
-fail account creation; the dashboard reminder then offers a resend. Recovery keeps
-its deliberately vague 202 for every request so it cannot be used to probe which
-addresses exist.
+An unconfirmed learner who lost the link can ask for another from `/verify-email`.
+The public `POST /auth/verify-email/request` always answers the same 202, mails only
+an existing unconfirmed account, and applies the same 3-per-hour limit
+(`VERIFICATION_MAX_PER_HOUR`) to every address, so neither the reply nor the 429 can
+probe who is registered. Only a delivered link supersedes the older one; a delivery
+failure leaves the existing link working. The authenticated resend still reports a
+**502** when the transport rejects the message, because that caller is already known.
 
-Verification is **soft on purpose**: an unconfirmed account keeps every permission
-and all of its progress. It only sees a "Confirm your email address" reminder on the
-dashboard, with a resend button. Accounts that existed before this feature, and the
-demo data, are migrated as verified, so nobody is nagged about an address they never
-had a way to confirm.
+A failure that looks transient (the host did not resolve, a connection was refused or
+reset, or an attempt timed out) is retried once after half a second, and each SMTP
+attempt is capped by `MAIL_SMTP_TIMEOUT_MS` (10 seconds by default), so a brief
+network hiccup does not lose the link. Sign-up deliberately ignores the same failure,
+so a mail outage cannot fail account creation; the learner can request a new link.
+Recovery keeps its deliberately vague 202 for every request for the same reason.
+
+Accounts that existed before this feature, the demo data and administrator-created
+accounts are verified, so nobody is locked out of an address they never had a way to
+confirm.
 
 The `/verify-email?token=…` page works signed in or signed out; the link is the
 proof. A used, superseded or expired token gets the same 400 with a fresh-link hint,

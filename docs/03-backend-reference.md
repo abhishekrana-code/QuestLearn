@@ -171,12 +171,13 @@ needed, and pick a status code. All paths are under `/api/v1` (declared per clas
 
 | Method | Path | Behaviour |
 | --- | --- | --- |
-| `register` | `POST /register` | Creates an account; returns a token and the user. Public. |
-| `login` | `POST /login` | Verifies credentials; returns a token and the user. Public. |
+| `register` | `POST /register` | Creates an unconfirmed account; returns the same neutral message for a new or existing address and starts no session. Public. |
+| `login` | `POST /login` | Verifies credentials and a confirmed address; a failure of either is the same 401. Returns a token and the user. Public. |
 | `me` | `GET /me` | Current user from the token. |
 | `requestPasswordReset` | `POST /password-reset/request` | Always accepts; sends a link only for a real account. Public. |
 | `confirmPasswordReset` | `POST /password-reset/confirm` | Redeems a one-time token and sets the new password. Public. |
 | `verifyEmail` | `POST /verify-email` | Redeems a verification token. Public (the link may be opened signed out). |
+| `requestEmailVerification` | `POST /verify-email/request` | Neutral public resend by email for an unconfirmed account, rate-limited. |
 | `resendEmailVerification` | `POST /verify-email/resend` | Re-issues a link for the signed-in account, rate-limited. |
 | `changePassword` | `PATCH /password` | Requires the current password; revokes other sessions; returns a fresh token. |
 | `updateNotificationPreferences` | `PATCH /notification-preferences` | Toggles the deadline digest for the account. |
@@ -322,7 +323,7 @@ needed, and pick a status code. All paths are under `/api/v1` (declared per clas
 
 | Function | What it does |
 | --- | --- |
-| `register(RegisterRequest)` | Resolves the role (default `STUDENT`), rejects `ADMIN`, enforces the instructor/student invite code, normalises the email, rejects duplicates, stores a BCrypt hash, issues a verification link, returns a token. |
+| `register(RegisterRequest)` | Resolves the role (default `STUDENT`), rejects `ADMIN`, enforces the instructor/student invite code, normalises the email, hashes the password, silently ignores a duplicate, stores an unconfirmed account and issues a verification link. Returns nothing. |
 | `login(LoginRequest)` | Checks the lockout, finds the user, compares the hash, records failure/success, returns a token. The same message is used for unknown email and wrong password. |
 | `changePassword(principal, request)` | Verifies the current password, refuses reuse, hashes the new one, bumps `tokenVersion`, returns a fresh token. |
 | `setDeadlineEmails(principal, enabled)` | Writes `notify_deadlines` and returns the user. |
@@ -659,6 +660,7 @@ The HTTP boundary to the separate VerityAI service.
 | --- | --- |
 | `tokenTtlHours()` | Configured lifetime (default 48 h). |
 | `issue(User)` | Invalidates previous tokens, mints a raw token, stores only its SHA-256 hash with expiry, sends the link. Returns whether delivery was configured/accepted. |
+| `request(email)` | Public resend: neutral for every address, mails only an unconfirmed account, keeps the older link if delivery fails. |
 | `resend(principal)` | Rate-limited per email; refuses an already-verified account; issues again. |
 | `verify(rawToken)` | Finds by hash, rejects used/expired, claims it atomically, marks the user verified. |
 | `allowRequest(email)` | Rolling one-hour per-email counter. |

@@ -66,13 +66,11 @@ export function AuthProvider({ children }) {
     [persistSession],
   );
 
-  const register = useCallback(
-    async (payload) => {
-      const { data } = await api.post('/auth/register', payload);
-      return persistSession(data);
-    },
-    [persistSession],
-  );
+  // Registration deliberately starts no session: the caller signs in afterwards,
+  // so a new and an already-registered address get the same answer.
+  const register = useCallback(async (payload) => {
+    await api.post('/auth/register', payload);
+  }, []);
 
   const updateUser = useCallback((partial) => {
     setUserState((previous) => {

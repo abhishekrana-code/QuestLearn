@@ -1,6 +1,5 @@
 package com.questlearn.service;
 
-import com.questlearn.dto.AuthResponse;
 import com.questlearn.dto.RegisterRequest;
 import com.questlearn.email.EmailMessage;
 import com.questlearn.email.LogEmailSender;
@@ -80,10 +79,10 @@ class LogOnlyRegistrationTest {
 
     @Test
     void registrationAndVerificationStillWorkWhenMailIsOnlyLogged() {
-        AuthResponse response = authService.register(new RegisterRequest(
+        authService.register(new RegisterRequest(
                 "Log Learner", "log.learner@questlearn.dev", "secret123", Role.STUDENT, null));
 
-        assertEquals("log.learner@questlearn.dev", response.user().email());
+        assertEquals("log.learner@questlearn.dev", capturedUser.getEmail());
         assertFalse(sender.isDeliveryConfigured());
         assertEquals(1, sender.messages.size());
 

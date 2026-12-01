@@ -116,7 +116,14 @@ export default function Register() {
     setError(null);
     try {
       await register(form);
-      navigate('/', { replace: true });
+      navigate('/login', {
+        replace: true,
+        state: {
+          email: form.email,
+          notice:
+            'If that email is new, a confirmation link is on its way. Confirm it before signing in.',
+        },
+      });
     } catch (registerError) {
       setError(apiError(registerError, 'Could not create your account.'));
     } finally {

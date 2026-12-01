@@ -181,7 +181,7 @@ dangerous ones mandatory. The keys worth knowing:
 | --- | --- | --- |
 | Port | `SERVER_PORT` | `8080` in the property file; the local `.env` uses `8091`. |
 | Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | `jdbc:postgresql://localhost:5432/questlearn`, `postgres`/`postgres`. |
-| JWT | `JWT_SECRET`, `JWT_EXPIRATION_MS` | A development secret and 24 hours. `prod` has **no default secret** and fails to start without one. |
+| JWT | `JWT_SECRET`, `JWT_EXPIRATION_MS` | **No default secret in any profile**: startup fails until a >= 32 character value is supplied. Token lifetime is 24 hours (`prod` uses 8). |
 | CORS | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173`. Use a comma-separated list of real origins. |
 | Registration | `INSTRUCTOR_INVITE_CODE`, `STUDENT_INVITE_CODE`, `REQUIRE_STUDENT_CODE` | Instructor sign-up is disabled when its code is blank. Student sign-up is open locally and gated in `prod`. |
 | Demo accounts | `DEMO_PASSWORD` | With a value, the five seeded accounts are rewritten to it on each start. Without one, a fresh database gets a random password printed once; an existing database is left alone. |
@@ -324,9 +324,10 @@ Rebuild the frontend, restart the backend, then check:
 | `h2` | quick trial, no PostgreSQL | File-backed H2 in PostgreSQL mode, H2 console on. Not schema-equivalent, not for production. |
 | `it` | integration tests | Reads `IT_DB_URL`, `IT_DB_USER`, `IT_DB_PASSWORD`; used only by the PostgreSQL suite. |
 
-`application-prod.properties` deliberately fails closed: an unset JWT secret or CORS
-origin stops startup instead of falling back to a development value, and an unset
-student code means nobody can self-register rather than everybody can.
+The JWT signing key has no default anywhere: an unset `JWT_SECRET` stops startup in
+every profile instead of falling back to a committed development value. In `prod`,
+an unset CORS origin also stops startup, and an unset student code means nobody can
+self-register rather than everybody can.
 
 ## 7.5 Testing
 
@@ -366,14 +367,15 @@ instructor, course, nodes and quiz, so it does not depend on the demo seed.
 reads the Surefire XML and fails if the class is missing, skipped, or reports fewer
 than ten tests. A green CI backend job means the PostgreSQL suite really ran.
 
-At the time of writing the backend suite is **260 tests across 31 test classes**
-(unit plus PostgreSQL, 70 of them skipped locally because `IT_DB_URL` is unset). It
+At the time of writing the backend suite is **272 tests across 32 test classes**
+(unit plus PostgreSQL, 74 of them skipped locally because `IT_DB_URL` is unset). It
 covers grading, gamification arithmetic, deadline resolution, viva parsing and
 concurrency, quotas, telemetry, media storage, auth, admin rules and the admin
 controller contract, announcement visibility, course-material mapping and the
 VerityAI HTTP client, and the end-to-end API. `AdminControllerTest` is a MockMvc
 slice over the admin endpoints, so it pins the VerityAI verification response
-without starting the whole application. CI is the run that proves the PostgreSQL
+without starting the whole application. `JwtSecretConfigTest` fails if a default
+signing secret is ever committed again. CI is the run that proves the PostgreSQL
 suite.
 
 ### Script tests (Pester)

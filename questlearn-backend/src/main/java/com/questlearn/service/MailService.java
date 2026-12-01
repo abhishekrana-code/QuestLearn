@@ -118,9 +118,8 @@ public class MailService {
 
                 %s
 
-                The link works once and expires in %d hours. Until it is confirmed,
-                QuestLearn shows a reminder on your dashboard, but nothing you have
-                done is affected.
+                The link works once and expires in %d hours. You need to confirm this
+                address before you can sign in.
 
                 QuestLearn
                 """.formatted(user.getName(), link, Math.max(1, ttl.toHours())),

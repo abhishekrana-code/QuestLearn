@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const post = vi.hoisted(() => vi.fn());
@@ -70,5 +70,22 @@ describe('VerifyEmail', () => {
 
     expect(screen.getByText(/needs the link from your confirmation email/i)).not.toBeNull();
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('requests a fresh link without revealing whether the address exists', async () => {
+    post.mockResolvedValue({
+      data: { message: 'If that address belongs to an unconfirmed account, a new link is on its way.' },
+    });
+
+    renderAt('/verify-email');
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'leo@questlearn.dev' } });
+    fireEvent.click(screen.getByRole('button', { name: /send a new confirmation link/i }));
+
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/auth/verify-email/request', {
+        email: 'leo@questlearn.dev',
+      }),
+    );
+    expect(await screen.findByText(/belongs to an unconfirmed account/i)).not.toBeNull();
   });
 });

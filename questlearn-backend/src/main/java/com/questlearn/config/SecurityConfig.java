@@ -55,7 +55,9 @@ public class SecurityConfig {
                 .requestMatchers("/api/v1/auth/register", "/api/v1/auth/login",
                         "/api/v1/auth/password-reset/request",
                         "/api/v1/auth/password-reset/confirm").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/v1/auth/verify-email").permitAll()
+                .requestMatchers(HttpMethod.POST,
+                        "/api/v1/auth/verify-email",
+                        "/api/v1/auth/verify-email/request").permitAll()
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .requestMatchers("/h2-console/**", "/actuator/health").permitAll()
                 // Metrics describe the whole server, so only an operator may read them.

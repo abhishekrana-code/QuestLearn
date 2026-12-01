@@ -3,6 +3,7 @@ package com.questlearn.controller;
 import com.questlearn.dto.AppUserPrincipal;
 import com.questlearn.dto.AuthResponse;
 import com.questlearn.dto.ChangePasswordRequest;
+import com.questlearn.dto.EmailVerificationRequest;
 import com.questlearn.dto.LoginRequest;
 import com.questlearn.dto.NotificationPreferenceRequest;
 import com.questlearn.dto.PasswordResetConfirmRequest;
@@ -39,11 +40,18 @@ public class AuthController {
     private final PasswordResetService passwordResetService;
     private final EmailVerificationService emailVerificationService;
 
+    /**
+     * Creates the account but starts no session: signing in after registering is a
+     * separate step, which is what lets a new and an already-registered address get
+     * the exact same answer.
+     */
     @PostMapping("/register")
-    @ResponseStatus(HttpStatus.CREATED)
+    @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(summary = "Register a Student or Instructor account")
-    public AuthResponse register(@Valid @RequestBody RegisterRequest request) {
-        return authService.register(request);
+    public Map<String, String> register(@Valid @RequestBody RegisterRequest request) {
+        authService.register(request);
+        return Map.of("message",
+                "If that email is new, check your inbox to confirm it before signing in.");
     }
 
     @PostMapping("/login")
@@ -90,6 +98,22 @@ public class AuthController {
     public Map<String, String> verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
         emailVerificationService.verify(request.token());
         return Map.of("message", "Email confirmed. Your account is fully set up.");
+    }
+
+    /**
+     * Asks for a fresh confirmation link when the original was lost or expired.
+     * Public because an unconfirmed account cannot sign in to use the authenticated
+     * resend below. The answer never says whether the address has an account.
+     */
+    @PostMapping("/verify-email/request")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Request a new confirmation link for an unconfirmed address")
+    public Map<String, String> requestEmailVerification(
+            @Valid @RequestBody EmailVerificationRequest request) {
+        emailVerificationService.request(request.email());
+        return Map.of("message",
+                "If that address belongs to an unconfirmed account, a new confirmation link is on its way. "
+                        + "It expires in " + emailVerificationService.tokenTtlHours() + " hours.");
     }
 
     /**

@@ -311,6 +311,16 @@ public class ProgressService {
                                           List<AnswerRequest> answers) {
         Module module = moduleRepository.findById(moduleId)
                 .orElseThrow(() -> ApiException.notFound("Module not found"));
+        // Reading the tree is open to anyone who may view the course, but earning
+        // XP from it is work: the course must still be visible and the learner must
+        // have joined it. A progress row from an earlier visit is not permission.
+        Course course = module.getCourse();
+        courseService.assertCanView(course, principal);
+        if (principal.role() == Role.STUDENT
+                && !enrollmentRepository.existsByUserIdAndCourseId(principal.id(), course.getId())) {
+            throw ApiException.forbidden("Join this course before attempting its nodes");
+        }
+
         User user = userRepository.findById(principal.id())
                 .orElseThrow(() -> ApiException.unauthorized("Account no longer exists"));
 

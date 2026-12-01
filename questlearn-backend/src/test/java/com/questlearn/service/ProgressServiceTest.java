@@ -8,6 +8,7 @@ import com.questlearn.model.Enrollment;
 import com.questlearn.model.Module;
 import com.questlearn.model.ProgressStatus;
 import com.questlearn.model.Role;
+import com.questlearn.exception.ApiException;
 import com.questlearn.model.User;
 import com.questlearn.model.UserModuleProgress;
 import com.questlearn.repository.CohortMembershipRepository;
@@ -25,12 +26,17 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -64,6 +70,34 @@ class ProgressServiceTest {
 
     private final AppUserPrincipal student =
             new AppUserPrincipal(7L, "learner@example.com", Role.STUDENT);
+
+    @Test
+    void completionUsesTheSameVisibilityRuleAsTheCourse() {
+        Course draft = course(21L, "Draft course");
+        draft.setPublished(false);
+        Module hidden = module(300L, "Hidden work", draft, null, null);
+        when(moduleRepository.findById(300L)).thenReturn(Optional.of(hidden));
+        doThrow(ApiException.forbidden("This course is not published yet"))
+                .when(courseService).assertCanView(draft, student);
+
+        assertThatThrownBy(() -> service.completeModule(300L, student, List.of()))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("not published");
+        verify(progressRepository, never()).findByUserIdAndModuleId(anyLong(), anyLong());
+    }
+
+    @Test
+    void completionRequiresTheLearnerToHaveJoined() {
+        Course course = course(18L, "Data structures");
+        Module root = module(100L, "Arrays", course, null, null);
+        when(moduleRepository.findById(100L)).thenReturn(Optional.of(root));
+        when(enrollmentRepository.existsByUserIdAndCourseId(7L, 18L)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.completeModule(100L, student, List.of()))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("Join this course");
+        verify(progressRepository, never()).findByUserIdAndModuleId(anyLong(), anyLong());
+    }
 
     @Test
     void picksTheRootWhileItsChildIsStillLocked() {

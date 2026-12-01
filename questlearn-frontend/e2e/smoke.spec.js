@@ -10,6 +10,7 @@ import {
   registerLearner,
   removeCourse,
   uniqueName,
+  verificationTokenFromLog,
 } from './fixtures.js';
 
 /**
@@ -130,6 +131,15 @@ test('a new student signs up, joins a course, clears a node, and reaches the ros
   await page.locator('#email').fill(student.email);
   await page.locator('#password').fill(student.password);
   await page.getByRole('button', { name: 'Create account' }).click();
+
+  // Registration starts no session and sign-in stays closed until the address is
+  // confirmed. Open the link from the backend's logged email, as the learner would.
+  await expect(page).toHaveURL(/\/login$/);
+  const confirmationToken = await verificationTokenFromLog(student.email);
+  await page.goto(`/verify-email?token=${confirmationToken}`);
+  await expect(page.getByRole('heading', { name: /Address confirmed/ })).toBeVisible();
+
+  await signIn(page, student);
   await expect(page.getByRole('heading', { name: /Good to see you/ })).toBeVisible();
 
   // 2. Join the course from the catalogue.

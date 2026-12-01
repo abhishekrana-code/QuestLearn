@@ -80,14 +80,18 @@ frontend guard is for clarity, not security.
 
 1. Registration sends a confirmation mail through `MailService` (SMTP when
    configured, otherwise a logged development adapter).
-2. The dashboard shows `EmailVerificationBanner` only while
-   `user.emailVerified === false`. It does not block any learning.
+2. Login checks the password and then `emailVerified`. An unconfirmed account gets
+   the same `401 Invalid email or password` as a wrong password, so signing in cannot
+   reveal whether the address already existed. No session is issued.
 3. The emailed link opens `/verify-email?token=…`; `VerifyEmail` posts the token
    once (a ref guard prevents the development double-effect from consuming it twice).
 4. `EmailVerificationService` checks expiry and single use, marks the address
-   confirmed, and the page refreshes the auth user so the banner disappears.
-5. Resend is `POST /auth/verify-email/resend`; it reports sent or failed without
-   navigating away.
+   confirmed, and the page offers sign-in. `EmailVerificationBanner` remains for an
+   unconfirmed session, but the login gate means one cannot normally exist.
+5. Resend from the signed-out page is `POST /auth/verify-email/request`; it always
+   answers the same 202, mails only an unconfirmed account, and throttles every
+   address alike. The authenticated `POST /auth/verify-email/resend` remains for a
+   signed-in unconfirmed session and can report a transport failure.
 
 The link can be opened signed out; confirmation is about the address, not the
 session.
