@@ -52,7 +52,7 @@ public class AuthService {
     }
 
     @Transactional
-    public AuthResponse register(RegisterRequest request) {
+    public void register(RegisterRequest request) {
         // A missing role is the common case for a plain client, and STUDENT is the
         // only role open to self-registration, so defaulting is not a privilege.
         Role role = request.role() == null ? Role.STUDENT : request.role();
@@ -68,14 +68,18 @@ public class AuthService {
         }
 
         String email = Emails.normalise(request.email());
+        // Hash before the existence check: a duplicate then costs the same as a
+        // fresh address, so the answer (and roughly the timing) cannot be used to
+        // discover which addresses already have an account.
+        String passwordHash = passwordEncoder.encode(request.password());
         if (userRepository.existsByEmailIgnoreCase(email)) {
-            throw ApiException.conflict("An account with that email already exists");
+            return;
         }
 
         User user = User.builder()
                 .name(request.name().trim())
                 .email(email)
-                .passwordHash(passwordEncoder.encode(request.password()))
+                .passwordHash(passwordHash)
                 .role(role)
                 .totalXp(0)
                 .currentLevel(1)
@@ -87,7 +91,6 @@ public class AuthService {
         // Soft verification: the account already works, but a confirmation link
         // goes out so the dashboard can stop reminding them.
         emailVerificationService.issue(user);
-        return toAuthResponse(user);
     }
 
     @Transactional(readOnly = true)
@@ -99,6 +102,14 @@ public class AuthService {
                 .orElseThrow(() -> ApiException.unauthorized("Invalid email or password"));
 
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            loginAttemptService.recordFailure(email);
+            throw ApiException.unauthorized("Invalid email or password");
+        }
+        // An unconfirmed address gets the same answer as a wrong password. A distinct
+        // message would tell an attacker whether the address they just registered was
+        // new (unconfirmed) or already existed (usually confirmed), which is the leak
+        // the confirmation gate is meant to close.
+        if (!user.isEmailVerified()) {
             loginAttemptService.recordFailure(email);
             throw ApiException.unauthorized("Invalid email or password");
         }

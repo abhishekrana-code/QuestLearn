@@ -20,7 +20,8 @@ Every endpoint except the public ones below requires a bearer token:
 Authorization: Bearer <jwt>
 ```
 
-The JWT is minted by `POST /auth/login`, `/auth/register` and `PATCH /auth/password`.
+The JWT is minted by `POST /auth/login` and `PATCH /auth/password`. Registration
+does not start a session; the client signs in afterwards.
 It carries the user id, email, role and a token version. The server re-reads the
 user row on every request, so a role change, a password reset or a revoked session
 takes effect on the next call without waiting for the token to expire.
@@ -29,7 +30,7 @@ takes effect on the next call without waiting for the token to expire.
 
 - `POST /auth/register`, `POST /auth/login`
 - `POST /auth/password-reset/request`, `POST /auth/password-reset/confirm`
-- `POST /auth/verify-email`
+- `POST /auth/verify-email`, `POST /auth/verify-email/request`
 - `GET /api/v1/media/videos/{name}` (the name is a random capability)
 - `PUT /api/v1/media/uploads/{name}` (the URL signature is the credential)
 - `OPTIONS /**`, `/actuator/health`, `/v3/api-docs/**`, `/swagger-ui/**`
@@ -99,15 +100,14 @@ answered with a generic sentence plus the request id.
 | Status | Meaning here |
 | --- | --- |
 | `200` | Success with a body. |
-| `201` | A resource was created (registration, course, node, AI draft, direct upload). |
-| `202` | Accepted: a reset/confirmation message was queued. The body is a `message`. |
+| `201` | A resource was created (course, node, AI draft, direct upload). |
+| `202` | Accepted: a message was queued or a neutral answer returned. The body is a `message`. |
 | `204` | Success with no body (leave, delete, clear deadline, password reset confirm). |
 | `302` | S3 playback redirect to a short-lived signed URL. |
 | `400` | Validation, malformed JSON, unreadable quiz payload, node not attemptable yet. |
 | `401` | No/invalid/expired token, bad credentials, or a deleted account. |
 | `403` | Signed in but wrong role, not the course owner, locked node, or closed sign-up. |
 | `404` | Unknown id, unknown class, unknown node in this course. |
-| `409` | Duplicate account (email already registered). |
 | `413` | Viva recording above the transcription limit, or a multipart body above the transport limit. |
 | `415` | JSON sent to a multipart endpoint, or the reverse. |
 | `429` | Login lockout, reset/verification mail throttle, AI quota, or too many concurrent vivas. |
@@ -128,12 +128,13 @@ answered with a generic sentence plus the request id.
 
 | Method | Path | Who | Success |
 | --- | --- | --- | --- |
-| POST | `/auth/register` | public | 201 `AuthResponse` |
+| POST | `/auth/register` | public | 202 `{ message }` |
 | POST | `/auth/login` | public | 200 `AuthResponse` |
 | GET | `/auth/me` | any | 200 `UserDto` |
 | POST | `/auth/password-reset/request` | public | 202 `{ message }` |
 | POST | `/auth/password-reset/confirm` | public | 204 |
 | POST | `/auth/verify-email` | public | 200 `{ message }` |
+| POST | `/auth/verify-email/request` | public | 202 `{ message }` |
 | POST | `/auth/verify-email/resend` | any | 202 `{ message }` |
 | PATCH | `/auth/password` | any | 200 `AuthResponse` |
 | PATCH | `/auth/notification-preferences` | any | 200 `UserDto` |
@@ -213,8 +214,8 @@ answered with a generic sentence plus the request id.
 
 ### Shared bodies
 
-`UserDto` is the account view returned by login, registration, `/auth/me`,
-notification preferences and the admin endpoints:
+`UserDto` is the account view returned by login, `/auth/me`, notification
+preferences and the admin endpoints:
 
 ```text
 id, name, email, role,
@@ -226,19 +227,22 @@ totalXp, currentLevel, streakDays, lastActivityDate, nextLevelXp
 
 | Endpoint | Request | Behaviour and failures |
 | --- | --- | --- |
-| `POST /auth/register` | `{ name, email, password, role?, inviteCode? }` | Creates a student by default. `ADMIN` is always refused. `INSTRUCTOR` needs the configured invite code; student sign-up needs the institution code when the deployment requires one. Email is normalised to lower case. Returns 201 with a token. 403 when sign-up is closed or the code is wrong; 409 when the email exists; 400 on field validation. |
-| `POST /auth/login` | `{ email, password }` | 200 `AuthResponse`. Wrong credentials are a uniform 401 `Invalid email or password`. Five failures lock that email for 15 minutes by default, answered with 429. The lock is per running instance. |
+| `POST /auth/register` | `{ name, email, password, role?, inviteCode? }` | Creates a student by default. `ADMIN` is always refused. `INSTRUCTOR` needs the configured invite code; student sign-up needs the institution code when the deployment requires one. Email is normalised to lower case. Always 202 with the same message, whether or not the address was already registered, and starts no session; the message tells a new account to confirm its inbox. 403 when sign-up is closed or the code is wrong; 400 on field validation. |
+| `POST /auth/login` | `{ email, password }` | 200 `AuthResponse`. Wrong credentials **and a correct password on an unconfirmed address** are the same 401 `Invalid email or password`, so registration cannot be used to discover existing accounts. Five failures lock that email for 15 minutes by default, answered with 429. The lock is per running instance. |
 | `GET /auth/me` | — | Current `UserDto`, including live XP, level, streak and next-level threshold. A deleted account is 401. |
 | `POST /auth/password-reset/request` | `{ email }` | 202 with the same message whether or not the address exists. A single-use link is mailed; the token expires after 30 minutes by default. 429 after three requests for one address in a rolling hour. |
 | `POST /auth/password-reset/confirm` | `{ token, password }` | 204. Consumes the token, stores the new hash and revokes other sessions. 400 for an expired/invalid token, a reused token, or a password equal to the current one. |
 | `POST /auth/verify-email` | `{ token }` | 200 `{ message }`. Public because the link may be opened signed out. 400 for an invalid/expired token; a second confirmation says it is already confirmed. |
-| `POST /auth/verify-email/resend` | — | 202 with the expiry sentence. Only an unconfirmed address may ask; 429 after the hourly limit. |
+| `POST /auth/verify-email/request` | `{ email }` | 202 with the same message for every address. Mails a new link only when an existing account is still unconfirmed; a transport failure is logged, not reported. 429 after three requests for one address in a rolling hour, whether or not it exists. |
+| `POST /auth/verify-email/resend` | — | 202 with the expiry sentence. Only a signed-in unconfirmed address may ask; 429 after the hourly limit; 502 when the transport rejects the message. |
 | `PATCH /auth/password` | `{ currentPassword, newPassword }` | 200 `AuthResponse`. Verifies the current password, rotates the hash, increments the token version (all other sessions are dead) and returns a fresh token for this browser. 400 when the current password is wrong or the new one is unchanged. |
 | `PATCH /auth/notification-preferences` | `{ deadlineEmails: boolean }` | 200 `UserDto`. Sets the daily digest preference; it follows the account between devices. |
 
-The registration response signs the user in immediately. Verification is soft: the
-account works before the address is confirmed, and the dashboard banner is the only
-reminder.
+Registration does not sign the user in. The account cannot sign in until the mailed
+confirmation link is opened; login answers an unconfirmed address exactly as it
+answers a wrong password. A learner who lost the link uses the public
+`/auth/verify-email/request` endpoint, which never reveals whether the address has an
+account.
 
 ## 6.4 Courses, nodes and authoring
 

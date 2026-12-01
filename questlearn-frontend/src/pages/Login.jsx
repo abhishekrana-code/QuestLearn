@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { ArrowRight, Eye, EyeOff, Flame, Route, Sparkles, Trophy } from 'lucide-react';
 import { apiError } from '../services/api.js';
@@ -98,7 +98,9 @@ function LoginAside() {
 export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
-  const [form, setForm] = useState({ email: '', password: '' });
+  const location = useLocation();
+  const notice = location.state?.notice;
+  const [form, setForm] = useState({ email: location.state?.email || '', password: '' });
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -140,6 +142,15 @@ export default function Login() {
         <p className="mt-1.5 text-[13px] leading-6 text-fg-muted">
           Use your school account to pick up where you left off.
         </p>
+
+        {notice && (
+          <p
+            role="status"
+            className="mt-4 rounded-xl border border-line bg-brand-tint/60 px-3.5 py-2.5 text-[12px] leading-5 text-fg-muted"
+          >
+            {notice}
+          </p>
+        )}
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
@@ -206,13 +217,22 @@ export default function Login() {
           </div>
 
           {error && (
-            <p
-              id="login-error"
-              role="alert"
-              className="rounded-xl border border-danger/25 bg-danger/[0.07] px-3.5 py-2.5 text-[12px] leading-5 text-danger"
-            >
-              {error}
-            </p>
+            <>
+              <p
+                id="login-error"
+                role="alert"
+                className="rounded-xl border border-danger/25 bg-danger/[0.07] px-3.5 py-2.5 text-[12px] leading-5 text-danger"
+              >
+                {error}
+              </p>
+              <p className="text-[11px] leading-5 text-fg-subtle">
+                New accounts must confirm their email before signing in.{' '}
+                <Link to="/verify-email" className="font-semibold text-gold-text hover:underline">
+                  Send a new confirmation link
+                </Link>
+                .
+              </p>
+            </>
           )}
 
           <button type="submit" disabled={busy} className="btn-primary h-11 w-full text-[14px]">

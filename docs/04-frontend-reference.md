@@ -235,7 +235,7 @@ no focusable content keeps focus on the container instead of letting Tab escape.
 | `LoadErrorBanner({ message, paused, onRetry, className })` | Renders nothing without a message; otherwise the reason, whether automatic retries are still running, and a "Try again" button. `role="status"` so a retry result is announced without stealing focus. |
 | `ConfirmDialog({ title, message, confirmLabel, cancelLabel, busy, error, onConfirm, onClose })` | Generic destructive-action dialog. Escape closes only when not busy; the backdrop is a labelled button; the confirm button disables while running; a server error stays in the dialog instead of closing it. Uses `useDialogFocus`. |
 | `ChangePasswordDialog({ onClose })` | Current/new/confirm fields with show/hide toggles, at least 8 characters, match check, inline validation, and copy that says every other session will be signed out. On success it shows a confirmation and keeps the replacement token from `changePassword`. |
-| `EmailVerificationBanner({ className })` | Renders only when `user.emailVerified === false` and not dismissed. "Resend" posts to `/auth/verify-email/resend`; it reports sent/failed and never blocks the rest of the page. |
+| `EmailVerificationBanner({ className })` | Renders only when `user.emailVerified === false` and not dismissed. "Resend" posts to `/auth/verify-email/resend`; it reports sent/failed. With login gated on confirmation, an unconfirmed signed-in session should not normally exist. |
 | `FormattedText({ text, className })` | Renders a deliberately small inline format: `` `code` ``, HTML/XML tags shown as code (escaped, never injected), `**bold**`, `*italic*`, and newlines as `<br>`. Used for prompts, feedback and explainers, so teacher/AI text cannot inject markup. |
 | `AnimatedButton({ variant, className, children, ...props })` | `motion.button` with the shared `btn-*` classes and a 1px hover lift / press scale. Variants: `primary`, `arcane`, `ghost`, `danger`. |
 | `ThemeToggle({ compact })` | Segmented Light / Dark / System switch with `aria-pressed` on each option and a group label. |
@@ -394,11 +394,12 @@ while signed in because the link can be opened in any tab.
 
 ### 4.10.6 `VerifyEmail.jsx` — `/verify-email`
 
-`VerificationAside` explains what confirmation does and does not change. A
-`useRef` guard makes the verification POST run once per mount even under React's
-development double-effect. The result is one of: confirmed, link expired/invalid,
-already confirmed, or no token. Confirmation refreshes the auth user so the dashboard
-banner disappears immediately.
+`VerificationAside` explains that sign-in stays closed until the address is
+confirmed. A `useRef` guard makes the verification POST run once per mount even under
+React's development double-effect. The result is one of: confirmed, link
+expired/invalid, already confirmed, or no token. When the link is missing or rejected,
+the page offers an email field that posts to the neutral
+`/auth/verify-email/request`. Confirmation refreshes the auth user if one is signed in.
 
 ### 4.10.7 `NotFound.jsx` — `*`
 

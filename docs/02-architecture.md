@@ -172,7 +172,7 @@ Key constraints worth knowing:
 
 | Layer | Example |
 | --- | --- |
-| URL allowlist | register, login, reset request/confirm, email verify, Swagger, health, media playback, signed uploads. |
+| URL allowlist | register, login, reset request/confirm, email verify and confirmation request, Swagger, health, media playback, signed uploads. |
 | Role annotation | `@PreAuthorize("hasRole('ADMIN')")` on account administration; `hasAnyRole('INSTRUCTOR','ADMIN')` on authoring, analytics, viva-free course edits. |
 | Ownership | `assertCanManage` allows the course's instructor or any admin; `assertCanView` allows staff, enrolled students, or anyone when the course is published and open. |
 | Object-level | Roster detail refuses a learner who is not enrolled; reset progress refuses modules outside the course. |

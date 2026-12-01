@@ -71,9 +71,9 @@ sudo systemctl status questlearn --no-pager
 curl -s localhost:8080/actuator/health          # {"status":"UP"}
 ```
 
-`JWT_SECRET` and `CORS_ORIGINS` have **no defaults in the prod profile**: the app
-refuses to start without them, which is intentional. Generate the secret with
-`openssl rand -base64 48`.
+`JWT_SECRET` has **no default in any profile** and `CORS_ORIGINS` has none in prod:
+the app refuses to start without them, which is intentional. Generate the secret
+with `openssl rand -base64 48`.
 
 ### Transactional email (optional)
 
@@ -127,8 +127,9 @@ shows the latest link. Once it is configured, check the log for
 `Email 'Confirm your QuestLearn email address' sent to …` after a test sign-up, and
 `Deadline digest run: N learner(s) emailed` after a scheduled run.
 
-Address confirmation is soft: an unconfirmed account keeps full access and sees only
-a dashboard reminder. Accounts that predate this feature were migrated as verified.
+Address confirmation is required before sign-in. The public `/verify-email/request`
+endpoint sends a fresh link without revealing whether an address has an account.
+Accounts that predate this feature were migrated as verified.
 
 ### Voice viva and AI authoring (Groq)
 
@@ -280,9 +281,9 @@ These are deliberate trade-offs, not bugs:
 - **Email is optional.** Recovery and confirmation links are written to the log when
   no provider is configured. Set `RESEND_API_KEY` or `MAIL_HOST` before opening
   sign-up to the public; delivery failures are logged, not retried from an outbox.
-- **Verification is soft.** An unconfirmed address never blocks coursework; it only
-  shows a dashboard reminder. That is deliberate, so a mail outage cannot lock a
-  class out.
+- **A new self-registration needs its confirmation mail.** Sign-in stays closed until
+  the address is confirmed, so configure a mail provider before opening sign-up to
+  the public. Seeded and administrator-created accounts start confirmed.
 - **Login and mail throttling are in-memory.** Correct for one instance; a second
   instance needs a shared store or edge limiter.
 - **Courses can be members-only and grouped into classes.** Cohorts carry join codes,

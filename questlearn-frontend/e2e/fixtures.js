@@ -20,6 +20,52 @@ import { expect } from '@playwright/test';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+/**
+ * The backend writes confirmation mail to its log when no provider is configured.
+ * The suite redeems that link because a new account cannot sign in before it does.
+ * Set E2E_BACKEND_LOG when the API was started with a different log file.
+ */
+const BACKEND_LOG_CANDIDATES = [
+  path.resolve(here, '../../logs/backend.log'),
+  path.resolve(here, '../../backend-8091.log'),
+];
+
+function backendLog() {
+  const configured = process.env.E2E_BACKEND_LOG;
+  const candidates = configured ? [path.resolve(configured)] : BACKEND_LOG_CANDIDATES;
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!found) {
+    throw new Error(
+      `No backend log at ${candidates.join(' or ')}, so the confirmation link cannot be read. ` +
+        'Start the API with its output going to logs/backend.log or set E2E_BACKEND_LOG.',
+    );
+  }
+  return found;
+}
+
+/** Waits for the newest confirmation link mailed to this address. */
+export async function verificationTokenFromLog(email) {
+  const escaped = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(
+    `to:\\s+${escaped}[\\s\\S]{0,4000}?/verify-email\\?token=([A-Za-z0-9_-]+)`,
+  );
+  const logPath = backendLog();
+
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const matches = [...fs.readFileSync(logPath, 'utf8').matchAll(new RegExp(pattern, 'g'))];
+    const token = matches.at(-1)?.[1];
+    if (token) return token;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`No confirmation email for ${email} appeared in ${logPath}.`);
+}
+
+export async function confirmRegistration(request, email) {
+  const token = await verificationTokenFromLog(email);
+  const response = await request.post('/api/v1/auth/verify-email', { data: { token } });
+  expect(response.status(), `Confirming ${email}`).toBe(200);
+}
+
 /** Same contract as the backend: the seeded password lives in the root .env. */
 export function demoPassword() {
   if (process.env.DEMO_PASSWORD) return process.env.DEMO_PASSWORD;
@@ -148,8 +194,10 @@ export async function registerLearner(request, { name, email, password = 'passwo
   const response = await request.post('/api/v1/auth/register', {
     data: { name, email, password, role: 'STUDENT' },
   });
-  expect(response.status(), `Registering ${email} through the API`).toBe(201);
-  // Registration answers with the account, not a session, so sign in for the token.
+  expect(response.status(), `Registering ${email} through the API`).toBe(202);
+  // Sign-in stays closed until the address is confirmed, so redeem the logged link
+  // first; only then can the fixture sign in.
+  await confirmRegistration(request, email);
   return apiSignIn(request, email, password);
 }
 

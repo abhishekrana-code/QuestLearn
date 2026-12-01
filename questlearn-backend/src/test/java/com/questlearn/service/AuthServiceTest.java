@@ -58,31 +58,27 @@ class AuthServiceTest {
     void studentSignUpNormalisesTheEmailAndHashesThePassword() {
         when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(false);
 
-        AuthResponse response = authService.register(new RegisterRequest(
+        User saved = registered(authService, new RegisterRequest(
                 "  Leo the Learner  ", "  LEO@QuestLearn.dev ", "secret123", Role.STUDENT, null));
 
-        assertEquals("leo@questlearn.dev", response.user().email());
-        assertEquals("Leo the Learner", response.user().name());
-        assertEquals(Role.STUDENT, response.user().role());
-        assertEquals("signed-token", response.token());
-
-        ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
-        verify(userRepository).save(saved.capture());
-        assertTrue(passwordEncoder.matches("secret123", saved.getValue().getPasswordHash()),
+        assertEquals("leo@questlearn.dev", saved.getEmail());
+        assertEquals("Leo the Learner", saved.getName());
+        assertEquals(Role.STUDENT, saved.getRole());
+        assertTrue(passwordEncoder.matches("secret123", saved.getPasswordHash()),
                 "the stored value must be a BCrypt hash of the password");
-        assertFalse(saved.getValue().isEmailVerified(),
+        assertFalse(saved.isEmailVerified(),
                 "a new sign-up starts unverified");
-        verify(emailVerificationService).issue(saved.getValue());
+        verify(emailVerificationService).issue(saved);
     }
 
     @Test
     void studentSignUpWithoutARoleBecomesAStudent() {
         when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(false);
 
-        AuthResponse response = authService.register(new RegisterRequest(
+        User saved = registered(authService, new RegisterRequest(
                 "Leo the Learner", "leo@questlearn.dev", "secret123", null, null));
 
-        assertEquals(Role.STUDENT, response.user().role(),
+        assertEquals(Role.STUDENT, saved.getRole(),
                 "an omitted role must not be rejected, and must never grant more than STUDENT");
     }
 
@@ -114,20 +110,70 @@ class AuthServiceTest {
     void instructorSignUpWithTheInviteCodeSucceeds() {
         when(userRepository.existsByEmailIgnoreCase("kade@questlearn.dev")).thenReturn(false);
 
-        AuthResponse response = authService.register(new RegisterRequest(
+        User saved = registered(authService, new RegisterRequest(
                 "Professor Kade", "kade@questlearn.dev", "secret123", Role.INSTRUCTOR, INVITE));
 
-        assertEquals(Role.INSTRUCTOR, response.user().role());
+        assertEquals(Role.INSTRUCTOR, saved.getRole());
     }
 
     @Test
-    void duplicateEmailsAreRejectedWith409() {
+    void registeringAnExistingEmailLooksLikeANewSignUp() {
         when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(true);
 
-        ApiException error = assertThrows(ApiException.class, () -> authService.register(
-                new RegisterRequest("Leo", "leo@questlearn.dev", "secret123", Role.STUDENT, null)));
-        assertEquals(HttpStatus.CONFLICT, error.getStatus());
+        authService.register(new RegisterRequest(
+                "Leo", "leo@questlearn.dev", "secret123", Role.STUDENT, null));
+
+        // No error and no account: the caller must not learn that the address exists.
         verify(userRepository, never()).save(any());
+        verify(emailVerificationService, never()).issue(any());
+    }
+
+    @Test
+    void aFreshRegistrationCannotSignInUntilTheAddressIsConfirmed() {
+        when(userRepository.existsByEmailIgnoreCase("new@questlearn.dev")).thenReturn(false);
+        User saved = registered(authService, new RegisterRequest(
+                "New Learner", "new@questlearn.dev", "secret123", Role.STUDENT, null));
+        when(userRepository.findByEmailIgnoreCase("new@questlearn.dev"))
+                .thenReturn(Optional.of(saved));
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> authService.login(new LoginRequest("new@questlearn.dev", "secret123")));
+
+        // The correct password must still look exactly like a wrong one.
+        assertEquals(HttpStatus.UNAUTHORIZED, error.getStatus());
+        assertEquals("Invalid email or password", error.getMessage());
+        verify(loginAttemptService).recordFailure("new@questlearn.dev");
+        verify(loginAttemptService, never()).recordSuccess(any());
+
+        saved.setEmailVerified(true);
+        AuthResponse response = authService.login(
+                new LoginRequest("new@questlearn.dev", "secret123"));
+        assertEquals("signed-token", response.token(),
+                "opening the confirmation link must unlock sign-in");
+    }
+
+    @Test
+    void anExistingAddressAnswersLoginExactlyLikeAFreshOne() {
+        User existing = existingUser(3L, "leo@questlearn.dev", Role.STUDENT, "secret123");
+        when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(true);
+        when(userRepository.findByEmailIgnoreCase("leo@questlearn.dev"))
+                .thenReturn(Optional.of(existing));
+
+        // An attacker registers the victim's address with a password of their own.
+        authService.register(new RegisterRequest(
+                "Not Leo", "leo@questlearn.dev", "attacker-pass", Role.STUDENT, null));
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> authService.login(new LoginRequest("leo@questlearn.dev", "attacker-pass")));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, error.getStatus());
+        assertEquals("Invalid email or password", error.getMessage());
+        verify(userRepository, never()).save(any());
+        assertTrue(passwordEncoder.matches("secret123", existing.getPasswordHash()),
+                "registration must never change an existing account's password");
+        assertEquals("signed-token", authService.login(
+                new LoginRequest("leo@questlearn.dev", "secret123")).token(),
+                "the real owner can still sign in");
     }
 
     // ------------------------------------------------------------------- login
@@ -217,10 +263,10 @@ class AuthServiceTest {
     void studentSignUpWithTheInstitutionCodeSucceeds() {
         when(userRepository.existsByEmailIgnoreCase("mira@questlearn.dev")).thenReturn(false);
 
-        AuthResponse response = gatedService(true).register(new RegisterRequest(
+        User saved = registered(gatedService(true), new RegisterRequest(
                 "Mira the Mage", "mira@questlearn.dev", "secret123", Role.STUDENT, STUDENT_CODE));
 
-        assertEquals(Role.STUDENT, response.user().role());
+        assertEquals(Role.STUDENT, saved.getRole());
     }
 
     @Test
@@ -255,10 +301,10 @@ class AuthServiceTest {
     void institutionCodeIgnoresCaseAndSurroundingWhitespace() {
         when(userRepository.existsByEmailIgnoreCase("mira@questlearn.dev")).thenReturn(false);
 
-        AuthResponse response = gatedService(true).register(new RegisterRequest(
+        User saved = registered(gatedService(true), new RegisterRequest(
                 "Mira", "mira@questlearn.dev", "secret123", Role.STUDENT, "  CLASS-Of-2026 "));
 
-        assertEquals(Role.STUDENT, response.user().role());
+        assertEquals(Role.STUDENT, saved.getRole());
     }
 
     @Test
@@ -268,6 +314,13 @@ class AuthServiceTest {
                         STUDENT_CODE)));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(userRepository, never()).save(any());
+    }
+
+    private User registered(AuthService service, RegisterRequest request) {
+        service.register(request);
+        ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(saved.capture());
+        return saved.getValue();
     }
 
     private User existingUser(Long id, String email, Role role, String rawPassword) {
@@ -280,6 +333,7 @@ class AuthServiceTest {
                 .totalXp(220)
                 .currentLevel(2)
                 .streakDays(4)
+                .emailVerified(true)
                 .build();
     }
 

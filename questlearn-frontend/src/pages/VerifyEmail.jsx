@@ -16,8 +16,9 @@ function VerificationAside() {
         is yours.
       </h1>
       <p className="mt-4 max-w-md text-[14px] leading-7 text-fg-muted">
-        Confirming your email is how QuestLearn knows a real person owns the account. It changes
-        nothing about your courses, XP or streak; you keep working either way.
+        Confirming your email is how QuestLearn knows a real person owns the account. New accounts
+        must confirm it once before signing in, and a confirmed address keeps password recovery
+        pointed at the right inbox.
       </p>
 
       <div className="mt-8 rounded-[20px] border border-line bg-card p-5 shadow-card">
@@ -29,8 +30,8 @@ function VerificationAside() {
         </div>
         <ul className="mt-3 space-y-1.5 text-[12px] leading-5 text-fg-muted">
           <li>• Ties the address to the person using the account.</li>
+          <li>• Unlocks sign-in for a new account.</li>
           <li>• Makes password recovery reach the right inbox.</li>
-          <li>• Stops the dashboard reminder for good.</li>
         </ul>
       </div>
     </div>
@@ -43,6 +44,10 @@ export default function VerifyEmail() {
   const token = params.get('token') || '';
   const [status, setStatus] = useState(token ? 'verifying' : 'missing');
   const [message, setMessage] = useState('');
+  const [email, setEmail] = useState('');
+  const [resending, setResending] = useState(false);
+  const [resendNotice, setResendNotice] = useState('');
+  const [resendError, setResendError] = useState('');
   const started = useRef(false);
 
   useEffect(() => {
@@ -78,6 +83,21 @@ export default function VerifyEmail() {
     return undefined;
   }, [token, user, refreshProfile]);
 
+  const resend = async (event) => {
+    event.preventDefault();
+    setResending(true);
+    setResendError('');
+    setResendNotice('');
+    try {
+      const { data } = await api.post('/auth/verify-email/request', { email });
+      setResendNotice(data?.message || 'If that address needs confirming, a new link is on its way.');
+    } catch (resendFailure) {
+      setResendError(apiError(resendFailure, 'Could not request a new link. Try again in a moment.'));
+    } finally {
+      setResending(false);
+    }
+  };
+
   const home = user ? '/' : '/login';
   const homeLabel = user ? 'Go to your dashboard' : 'Go to sign in';
 
@@ -101,8 +121,8 @@ export default function VerifyEmail() {
         {status === 'missing' && (
           <>
             <p className="mt-2 text-[13px] leading-6 text-fg-muted">
-              This page needs the link from your confirmation email. Open that link, or ask for a
-              fresh one from the reminder on your dashboard.
+              This page needs the link from your confirmation email. Open that link, or enter your
+              address below to ask for a fresh one.
             </p>
             <Link to={home} className="btn-primary mt-6 h-11 w-full text-[14px]">
               {homeLabel}
@@ -138,15 +158,47 @@ export default function VerifyEmail() {
               {message}
             </p>
             <p className="mt-3 text-[12px] leading-5 text-fg-subtle">
-              {user
-                ? 'Use the reminder on your dashboard to send a fresh link.'
-                : 'Sign in, then use the reminder on your dashboard to send a fresh link.'}
+              Enter your address below to ask for a new link.
             </p>
             <Link to={home} className="btn-primary mt-6 h-11 w-full text-[14px]">
               {homeLabel}
               <ArrowRight size={15} />
             </Link>
           </>
+        )}
+
+        {(status === 'missing' || status === 'error') && (
+          <form
+            onSubmit={resend}
+            className="mt-5 space-y-3 rounded-xl border border-line bg-background/40 p-4"
+          >
+            <label className="label" htmlFor="verify-email">
+              Email
+            </label>
+            <input
+              id="verify-email"
+              type="email"
+              autoComplete="email"
+              required
+              className="field"
+              placeholder="you@questlearn.dev"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+            />
+            <button type="submit" disabled={resending} className="btn-ghost h-10 w-full text-[12px]">
+              {resending ? 'Sending…' : 'Send a new confirmation link'}
+            </button>
+            {resendNotice && (
+              <p role="status" className="text-[11px] leading-5 text-fg-muted">
+                {resendNotice}
+              </p>
+            )}
+            {resendError && (
+              <p role="alert" className="text-[11px] leading-5 text-danger">
+                {resendError}
+              </p>
+            )}
+          </form>
         )}
       </motion.section>
     </AuthShell>

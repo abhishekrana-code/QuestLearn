@@ -221,6 +221,15 @@ class QuestLearnApiIntegrationTest {
         return json.readTree(result.getResponse().getContentAsString()).path("token").asText();
     }
 
+    /** A sign-in attempt that is expected to fail, so its answer can be inspected. */
+    private MvcResult loginAttempt(String email, String password) throws Exception {
+        return mvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(
+                                java.util.Map.of("email", email, "password", password))))
+                .andReturn();
+    }
+
     /** Requests a reset and returns the raw token the mailer was handed. */
     private String requestReset(String email) throws Exception {
         mvc.perform(post("/api/v1/auth/password-reset/request")
@@ -245,8 +254,9 @@ class QuestLearnApiIntegrationTest {
                                 "password", PASSWORD,
                                 "role", "STUDENT",
                                 "inviteCode", STUDENT_CODE))))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.user.emailVerified").value(false));
+                .andExpect(status().isAccepted());
+
+        assertThat(users.findByEmailIgnoreCase(email).orElseThrow().isEmailVerified()).isFalse();
 
         ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
         verify(mailService, org.mockito.Mockito.atLeastOnce())
@@ -373,11 +383,71 @@ class QuestLearnApiIntegrationTest {
 
         mvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON).content(right))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.user.role").value("STUDENT"));
+                .andExpect(status().isAccepted());
 
         assertThat(users.findByEmailIgnoreCase("wrong@it.test")).isEmpty();
-        assertThat(users.findByEmailIgnoreCase("right@it.test")).isPresent();
+        assertThat(users.findByEmailIgnoreCase("right@it.test").orElseThrow().getRole())
+                .isEqualTo(Role.STUDENT);
+    }
+
+    @Test
+    void registeringAnExistingEmailAnswersLikeANewSignUp() throws Exception {
+        String existing = json.writeValueAsString(java.util.Map.of(
+                "name", "Someone Else", "email", "learner@it.test", "password", "other-pass-123",
+                "role", "STUDENT", "inviteCode", STUDENT_CODE));
+        String fresh = json.writeValueAsString(java.util.Map.of(
+                "name", "Fresh Learner", "email", "fresh@it.test", "password", "other-pass-123",
+                "role", "STUDENT", "inviteCode", STUDENT_CODE));
+
+        MvcResult duplicate = mvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON).content(existing))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        MvcResult created = mvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON).content(fresh))
+                .andExpect(status().isAccepted())
+                .andReturn();
+
+        // The same status and body either way; only the fresh address gets an account.
+        assertThat(duplicate.getResponse().getContentAsString())
+                .isEqualTo(created.getResponse().getContentAsString());
+        assertThat(users.findByEmailIgnoreCase("learner@it.test").orElseThrow().getPasswordHash())
+                .isEqualTo(student.getPasswordHash());
+        assertThat(users.findByEmailIgnoreCase("fresh@it.test")).isPresent();
+
+        // Trying to sign in with the registration password must not distinguish the
+        // two: the real account rejects a wrong password, the fresh one is unconfirmed.
+        MvcResult existingAttempt = loginAttempt("learner@it.test", "other-pass-123");
+        MvcResult freshAttempt = loginAttempt("fresh@it.test", "other-pass-123");
+        assertThat(existingAttempt.getResponse().getStatus()).isEqualTo(401);
+        assertThat(freshAttempt.getResponse().getStatus()).isEqualTo(401);
+        assertThat(json.readTree(existingAttempt.getResponse().getContentAsString())
+                .path("message").asText())
+                .isEqualTo(json.readTree(freshAttempt.getResponse().getContentAsString())
+                        .path("message").asText())
+                .isEqualTo("Invalid email or password");
+
+        // The victim's password still works untouched.
+        assertThat(login("learner@it.test")).isNotBlank();
+    }
+
+    @Test
+    void anUnconfirmedRegistrationCannotSignInUntilTheLinkIsUsed() throws Exception {
+        String email = "verify.gate@it.test";
+        String rawToken = registerAndCaptureVerificationToken(email);
+
+        MvcResult blocked = loginAttempt(email, PASSWORD);
+        assertThat(blocked.getResponse().getStatus()).isEqualTo(401);
+        assertThat(json.readTree(blocked.getResponse().getContentAsString())
+                .path("message").asText())
+                .isEqualTo("Invalid email or password");
+
+        assertThat(verifyEmail(rawToken).getResponse().getStatus()).isEqualTo(200);
+
+        String session = login(email);
+        mvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailVerified").value(true));
     }
 
     @Test
@@ -415,6 +485,7 @@ class QuestLearnApiIntegrationTest {
 
     @Test
     void aLockedChildCannotBeCompleted() throws Exception {
+        enrollInCourse();
         skillTree(); // creates the progress rows
 
         MvcResult result = complete(studentToken, child.getId(), 1);
@@ -422,6 +493,18 @@ class QuestLearnApiIntegrationTest {
         assertThat(result.getResponse().getStatus()).isEqualTo(403);
         assertThat(users.findById(student.getId()).orElseThrow().getTotalXp()).isZero();
         assertThat(node(skillTree(), "Child node").path("status").asText()).isEqualTo("LOCKED");
+    }
+
+    @Test
+    void completingANodeRequiresJoiningTheCourse() throws Exception {
+        // Opening the tree creates progress rows without joining; a row from an
+        // earlier visit must not be permission to earn XP.
+        skillTree();
+
+        MvcResult result = complete(studentToken, root.getId(), 1);
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(403);
+        assertThat(users.findById(student.getId()).orElseThrow().getTotalXp()).isZero();
     }
 
     @Test
@@ -447,7 +530,9 @@ class QuestLearnApiIntegrationTest {
     }
 
     @Test
-    void wrongAnswersAwardNothing() throws Exception {        skillTree();
+    void wrongAnswersAwardNothing() throws Exception {
+        enrollInCourse();
+        skillTree();
 
         MvcResult result = complete(studentToken, root.getId(), 0);
 
@@ -464,6 +549,7 @@ class QuestLearnApiIntegrationTest {
 
     @Test
     void correctAnswersAwardXpAndUnlockTheChild() throws Exception {
+        enrollInCourse();
         skillTree();
 
         MvcResult result = complete(studentToken, root.getId(), 1);
@@ -484,6 +570,7 @@ class QuestLearnApiIntegrationTest {
 
     @Test
     void replayingAClearedNodeKeepsTheBestScoreAndPaysNoSecondXp() throws Exception {
+        enrollInCourse();
         skillTree();
         complete(studentToken, root.getId(), 1);
 
@@ -856,6 +943,7 @@ class QuestLearnApiIntegrationTest {
 
     @Test
     void theOverallBoardAddsUpEveryCourse() throws Exception {
+        enrollInCourse();
         skillTree();
         complete(studentToken, root.getId(), 1);
 
@@ -878,6 +966,7 @@ class QuestLearnApiIntegrationTest {
 
     @Test
     void theCourseBoardRanksByXpEarnedInThatCourse() throws Exception {
+        enrollInCourse();
         skillTree();
         complete(studentToken, root.getId(), 1);
 
@@ -930,6 +1019,9 @@ class QuestLearnApiIntegrationTest {
                 .andExpect(status().isOk());
 
         // The second learner works in the same course but never joined the class.
+        mvc.perform(post("/api/v1/courses/" + course.getId() + "/enroll")
+                        .header("Authorization", "Bearer " + otherToken))
+                .andExpect(status().isOk());
         skillTree(otherToken);
         complete(otherToken, root.getId(), 1);
         skillTree(studentToken);
@@ -1447,10 +1539,12 @@ class QuestLearnApiIntegrationTest {
     void resendingSupersedesTheOlderConfirmationLink() throws Exception {
         String email = "verify.resend@it.test";
         String first = registerAndCaptureVerificationToken(email);
-        String session = login(email);
 
-        mvc.perform(post("/api/v1/auth/verify-email/resend")
-                        .header("Authorization", "Bearer " + session))
+        // An unconfirmed account cannot sign in, so the signed-out request is the path
+        // that has to work for it.
+        mvc.perform(post("/api/v1/auth/verify-email/request")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(java.util.Map.of("email", email))))
                 .andExpect(status().isAccepted());
 
         ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
@@ -1464,19 +1558,18 @@ class QuestLearnApiIntegrationTest {
     }
 
     @Test
-    void aFailedConfirmationSendAnswers502AndKeepsTheOlderLinkWorking() throws Exception {
+    void aFailedPublicConfirmationSendIsNeutralAndKeepsTheOlderLinkWorking() throws Exception {
         String email = "verify.mailfail@it.test";
         String first = registerAndCaptureVerificationToken(email);
-        String session = login(email);
         when(mailService.sendEmailVerification(any(User.class), any(), any())).thenReturn(false);
 
-        mvc.perform(post("/api/v1/auth/verify-email/resend")
-                        .header("Authorization", "Bearer " + session))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.message").value(
-                        org.hamcrest.Matchers.containsString("mail server")));
+        mvc.perform(post("/api/v1/auth/verify-email/request")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(java.util.Map.of("email", email))))
+                .andExpect(status().isAccepted());
 
-        // The failed resend rolled back, so the link from sign-up still works.
+        // A failed send is not reported for a real address (that would reveal it);
+        // the undelivered token is discarded, so the link from sign-up still works.
         assertThat(verifyEmail(first).getResponse().getStatus()).isEqualTo(200);
     }
 
@@ -1498,16 +1591,35 @@ class QuestLearnApiIntegrationTest {
     void confirmationResendsAreRateLimitedPerAddress() throws Exception {
         String email = "verify.rate@it.test";
         registerAndCaptureVerificationToken(email);
-        String session = login(email);
 
         for (int attempt = 1; attempt <= 3; attempt++) {
-            mvc.perform(post("/api/v1/auth/verify-email/resend")
-                            .header("Authorization", "Bearer " + session))
+            mvc.perform(post("/api/v1/auth/verify-email/request")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(java.util.Map.of("email", email))))
                     .andExpect(status().isAccepted());
         }
-        mvc.perform(post("/api/v1/auth/verify-email/resend")
-                        .header("Authorization", "Bearer " + session))
+        mvc.perform(post("/api/v1/auth/verify-email/request")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(java.util.Map.of("email", email))))
                 .andExpect(status().isTooManyRequests());
+    }
+
+    @Test
+    void aPublicConfirmationRequestAnswersTheSameForEveryAddress() throws Exception {
+        String known = json.writeValueAsString(java.util.Map.of("email", "learner@it.test"));
+        String unknown = json.writeValueAsString(java.util.Map.of("email", "nobody@it.test"));
+
+        MvcResult knownResult = mvc.perform(post("/api/v1/auth/verify-email/request")
+                        .contentType(MediaType.APPLICATION_JSON).content(known))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        MvcResult unknownResult = mvc.perform(post("/api/v1/auth/verify-email/request")
+                        .contentType(MediaType.APPLICATION_JSON).content(unknown))
+                .andExpect(status().isAccepted())
+                .andReturn();
+
+        assertThat(knownResult.getResponse().getContentAsString())
+                .isEqualTo(unknownResult.getResponse().getContentAsString());
     }
 
     // ------------------------------------------------------------- deadlines

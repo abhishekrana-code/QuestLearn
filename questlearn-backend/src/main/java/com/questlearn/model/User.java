@@ -63,8 +63,8 @@ public class User {
 
     /**
      * Whether the owner has opened the confirmation link sent to their address.
-     * Verification is soft: an unconfirmed account keeps full access and only sees
-     * a reminder, so a mail outage cannot lock a class out of its work.
+     * Sign-in is refused until this is true, so a self-registered account cannot be
+     * used to discover whether an address already exists.
      */
     @Column(nullable = false)
     private boolean emailVerified;

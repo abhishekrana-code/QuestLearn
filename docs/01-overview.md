@@ -194,9 +194,10 @@ These are product boundaries, not missing code:
 - **No AI dependency for core learning.** Without a Groq key, quizzes, trees,
   rosters and deadlines all work; the viva and AI authoring explain that they are
   unavailable (`/ai/status` reports the truth).
-- **No email dependency for accounts.** Verification is soft; an unverified account
-  keeps every permission and only sees a reminder. Without a mail provider, reset
-  links are written to the server log for an operator to deliver.
+- **Email confirms a new self-registration.** Sign-in stays closed until the
+  address is confirmed; seeded, demo and administrator-created accounts start
+  confirmed. Without a mail provider the link is written to the server log for an
+  operator to deliver, and the public resend endpoint can issue a fresh one.
 - **No server-side video transcoding.** A lesson video is either a URL (YouTube,
   Vimeo, an MP4) or an uploaded file stored as-is in disk/S3.
 - **No hard real-time collaboration.** Studio edits are last-write-wins with
