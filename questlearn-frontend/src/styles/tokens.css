@@ -96,11 +96,15 @@
   --card: 0 0% 10%;
   --card-foreground: 9 50% 97%;
   --surface-raised: 0 0% 12%;
-  --muted: 0 0% 13%;
+  /* A muted surface has to read as a separate plane from the 10% card it
+     usually sits on; at 13% it was only ~1.08:1 and vanished. */
+  --muted: 0 0% 20%;
   --muted-foreground: 0 0% 65%;
   --subtle-foreground: 0 0% 56%;
-  --border: 0 0% 17%;
-  --border-strong: 0 0% 26%;
+  /* Borders sit on a 10% card, so they need to be clearly lighter than the
+     surface. 17% was only ~1.2:1 against the card and read as invisible. */
+  --border: 0 0% 24%;
+  --border-strong: 0 0% 30%;
   --input: 0 0% 12%;
 
   --ring: 17 100% 66%;
