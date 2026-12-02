@@ -432,6 +432,40 @@
   }
 }
 
+/*
+ * Dark mode: a muted fill at a low opacity works out to roughly the card colour.
+ * bg-muted/20 over a 10% card is only ~1.06:1, so the well disappears. Raising
+ * --muted further would make opaque muted surfaces brighter than --border, so the
+ * low fills themselves are pointed at the foreground instead, which reads on
+ * card, muted and background alike.
+ *
+ * Only the sub-40 wells are remapped. Tailwind still derives /40 and up from
+ * --muted, so they stay below the opaque muted surface instead of overtaking it,
+ * and anything above /30 keeps its stock alpha. Light mode is untouched.
+ */
+.dark [class~='bg-muted/20'] {
+  background-color: hsl(var(--foreground) / 0.1);
+}
+
+.dark [class~='bg-muted/25'] {
+  background-color: hsl(var(--foreground) / 0.11);
+}
+
+.dark [class~='bg-muted/30'] {
+  background-color: hsl(var(--foreground) / 0.12);
+}
+
+/* A low well that hovers to one of the stock higher steps would dim on hover,
+   because stock --muted is darker than the fills above. Point that hover at the
+   foreground as well, so the well lifts instead of sinking. The rest of the
+   /40+ ramp keeps Tailwind's value.
+
+   One selector per hover step, written out rather than looped, so a new step
+   (hover:bg-muted/50, /60, ...) needs its own rule here to stop sinking. */
+.dark [class~='bg-muted/20'][class~='hover:bg-muted/40']:hover {
+  background-color: hsl(var(--foreground) / 0.13);
+}
+
 /* Slim scrollbars keep dense dashboards calm on small screens. */
 ::-webkit-scrollbar {
   width: 10px;
