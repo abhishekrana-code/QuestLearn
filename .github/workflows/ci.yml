@@ -168,6 +168,9 @@ jobs:
         working-directory: questlearn-frontend
         env:
           CI: true
+          # The suite redeems the confirmation link from the API log, which this
+          # job writes here rather than to the fixture's default logs/backend.log.
+          E2E_BACKEND_LOG: ${{ github.workspace }}/api-e2e.log
       # Job logs need authentication to read, including for a public repository,
       # which makes a failing run hard to diagnose from a laptop. Annotations are
       # readable through the public API, so the failure is republished here.
