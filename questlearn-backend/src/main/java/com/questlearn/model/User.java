@@ -1,5 +1,6 @@
 package com.questlearn.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -37,6 +38,9 @@ public class User {
     @Column(nullable = false, unique = true, length = 180)
     private String email;
 
+    // Controllers return UserDto, which has no hash field. This keeps the entity
+    // itself from leaking it if an endpoint ever serialises it directly.
+    @JsonIgnore
     @Column(nullable = false, length = 100)
     private String passwordHash;
 
