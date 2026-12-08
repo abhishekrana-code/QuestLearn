@@ -123,20 +123,21 @@ async function signOut(page) {
 test('a new student signs up, joins a course, clears a node, and reaches the roster', async ({
   page,
 }) => {
-  // 1. Sign up through the form.
+  // 1. Sign up through the form. No password here: the confirmation link is where
+  // the address owner chooses it.
   await page.goto('/register');
-  // By id: the password field's label also carries a "Show password" button, which
-  // makes label-based lookup ambiguous.
   await page.locator('#name').fill(student.name);
   await page.locator('#email').fill(student.email);
-  await page.locator('#password').fill(student.password);
-  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.getByRole('button', { name: 'Send confirmation link' }).click();
 
   // Registration starts no session and sign-in stays closed until the address is
-  // confirmed. Open the link from the backend's logged email, as the learner would.
+  // confirmed. Open the link from the backend's logged email, as the learner would,
+  // and choose the password there.
   await expect(page).toHaveURL(/\/login$/);
   const confirmationToken = await verificationTokenFromLog(student.email);
   await page.goto(`/verify-email?token=${confirmationToken}`);
+  await page.locator('#confirm-password').fill(student.password);
+  await page.getByRole('button', { name: 'Confirm and set password' }).click();
   await expect(page.getByRole('heading', { name: /Address confirmed/ })).toBeVisible();
 
   await signIn(page, student);

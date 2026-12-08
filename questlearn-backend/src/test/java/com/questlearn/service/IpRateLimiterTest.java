@@ -1,0 +1,89 @@
+package com.questlearn.service;
+
+import com.questlearn.exception.ApiException;
+import com.questlearn.service.IpRateLimiter.Action;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class IpRateLimiterTest {
+
+    /**
+     * Per address: two sign-ups, three confirmation requests, two confirmation
+     * redemptions, four reset requests and three reset redemptions.
+     */
+    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 3, 2, 4, 3);
+
+    @Test
+    void signUpsFromOneAddressAreCapped() {
+        limiter.assertAllowed(Action.REGISTER, "203.0.113.10");
+        limiter.assertAllowed(Action.REGISTER, "203.0.113.10");
+
+        ApiException refused = assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.REGISTER, "203.0.113.10"));
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, refused.getStatus());
+        assertTrue(refused.getMessage().contains("sign-up"));
+    }
+
+    @Test
+    void anotherAddressHasItsOwnBudget() {
+        limiter.assertAllowed(Action.REGISTER, "203.0.113.10");
+        limiter.assertAllowed(Action.REGISTER, "203.0.113.10");
+        assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.REGISTER, "203.0.113.10"));
+
+        limiter.assertAllowed(Action.REGISTER, "203.0.113.11");
+    }
+
+    @Test
+    void eachActionIsCountedSeparately() {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            limiter.assertAllowed(Action.REGISTER, "203.0.113.10");
+        }
+        assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.REGISTER, "203.0.113.10"));
+
+        // The sign-up budget being spent must not lock the same address out of the
+        // confirmation and reset paths (or the other way round).
+        for (int attempt = 0; attempt < 3; attempt++) {
+            limiter.assertAllowed(Action.VERIFY_EMAIL_REQUEST, "203.0.113.10");
+        }
+        assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.VERIFY_EMAIL_REQUEST, "203.0.113.10"));
+
+        for (int attempt = 0; attempt < 4; attempt++) {
+            limiter.assertAllowed(Action.PASSWORD_RESET_REQUEST, "203.0.113.10");
+        }
+        assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.PASSWORD_RESET_REQUEST, "203.0.113.10"));
+
+        // Redeeming a link is counted apart from asking for one, in both flows.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            limiter.assertAllowed(Action.VERIFY_EMAIL_CONFIRM, "203.0.113.10");
+        }
+        assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.VERIFY_EMAIL_CONFIRM, "203.0.113.10"));
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            limiter.assertAllowed(Action.PASSWORD_RESET_CONFIRM, "203.0.113.10");
+        }
+        assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.PASSWORD_RESET_CONFIRM, "203.0.113.10"));
+    }
+
+    @Test
+    void aRedemptionRefusalNamesTheLinkNotThePassword() {
+        limiter.assertAllowed(Action.VERIFY_EMAIL_CONFIRM, "203.0.113.10");
+        limiter.assertAllowed(Action.VERIFY_EMAIL_CONFIRM, "203.0.113.10");
+
+        ApiException refused = assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.VERIFY_EMAIL_CONFIRM, "203.0.113.10"));
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, refused.getStatus());
+        assertTrue(refused.getMessage().contains("confirmation link"));
+    }
+}

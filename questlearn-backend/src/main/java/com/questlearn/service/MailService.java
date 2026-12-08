@@ -118,14 +118,17 @@ public class MailService {
 
                 %s
 
-                The link works once and expires in %d hours. You need to confirm this
-                address before you can sign in.
+                The link works once and expires in %d hours. It lets you choose the
+                password you sign in with, so keep it to yourself. If you did not
+                sign up, ignore this email: no password of yours is on that account,
+                and the link stops working on its own.
 
                 QuestLearn
                 """.formatted(user.getName(), link, Math.max(1, ttl.toHours())),
-                htmlLink(user, link, "Confirm this address",
-                        "The link works once and expires in "
-                                + Math.max(1, ttl.toHours()) + " hours."));
+                htmlLink(user, link, "Confirm this address and choose a password",
+                        "The link works once, expires in "
+                                + Math.max(1, ttl.toHours())
+                                + " hours, and lets you choose the password you sign in with."));
     }
 
     /**

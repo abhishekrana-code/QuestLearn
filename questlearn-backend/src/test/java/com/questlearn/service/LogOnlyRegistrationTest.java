@@ -60,11 +60,12 @@ class LogOnlyRegistrationTest {
         // transport itself, so the message must reach the sender.
         MailService mail = new MailService(
                 sender, "no-reply@questlearn.dev", "http://localhost:5173", false);
-        verification = new EmailVerificationService(users, tokens, mail, 48, 3);
+        verification = new EmailVerificationService(
+                users, tokens, mail, passwordEncoder, loginAttempts, 48, 3);
         authService = new AuthService(users, passwordEncoder, jwt,
                 loginAttempts, verification, "", "", false);
 
-        when(users.existsByEmailIgnoreCase(anyString())).thenReturn(false);
+        when(users.findByEmailIgnoreCase(anyString())).thenReturn(Optional.empty());
         when(users.save(any(User.class))).thenAnswer(invocation -> {
             User user = invocation.getArgument(0);
             if (user.getId() == null) {
@@ -80,7 +81,7 @@ class LogOnlyRegistrationTest {
     @Test
     void registrationAndVerificationStillWorkWhenMailIsOnlyLogged() {
         authService.register(new RegisterRequest(
-                "Log Learner", "log.learner@questlearn.dev", "secret123", Role.STUDENT, null));
+                "Log Learner", "log.learner@questlearn.dev", Role.STUDENT, null));
 
         assertEquals("log.learner@questlearn.dev", capturedUser.getEmail());
         assertFalse(sender.isDeliveryConfigured());
@@ -105,9 +106,11 @@ class LogOnlyRegistrationTest {
                 .thenReturn(Optional.of(stored));
         when(tokens.claim(eq(9L), any(Instant.class))).thenReturn(1);
 
-        verification.verify(rawToken);
+        verification.verify(rawToken, "chosen-at-confirmation");
 
         assertTrue(user.isEmailVerified());
+        assertTrue(passwordEncoder.matches("chosen-at-confirmation", user.getPasswordHash()),
+                "the link is what installs the password");
     }
 
     private static String extractToken(String text) {

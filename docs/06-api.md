@@ -110,7 +110,7 @@ answered with a generic sentence plus the request id.
 | `404` | Unknown id, unknown class, unknown node in this course. |
 | `413` | Viva recording above the transcription limit, or a multipart body above the transport limit. |
 | `415` | JSON sent to a multipart endpoint, or the reverse. |
-| `429` | Login lockout, reset/verification mail throttle, AI quota, or too many concurrent vivas. |
+| `429` | Login lockout, per-address or per-IP public-endpoint limit, AI quota, or too many concurrent vivas. |
 | `502` | Groq answered but the upstream call failed. |
 | `503` | AI is not configured (no Groq key). |
 
@@ -227,20 +227,21 @@ totalXp, currentLevel, streakDays, lastActivityDate, nextLevelXp
 
 | Endpoint | Request | Behaviour and failures |
 | --- | --- | --- |
-| `POST /auth/register` | `{ name, email, password, role?, inviteCode? }` | Creates a student by default. `ADMIN` is always refused. `INSTRUCTOR` needs the configured invite code; student sign-up needs the institution code when the deployment requires one. Email is normalised to lower case. Always 202 with the same message, whether or not the address was already registered, and starts no session; the message tells a new account to confirm its inbox. 403 when sign-up is closed or the code is wrong; 400 on field validation. |
-| `POST /auth/login` | `{ email, password }` | 200 `AuthResponse`. Wrong credentials **and a correct password on an unconfirmed address** are the same 401 `Invalid email or password`, so registration cannot be used to discover existing accounts. Five failures lock that email for 15 minutes by default, answered with 429. The lock is per running instance. |
+| `POST /auth/register` | `{ name, email, role?, inviteCode? }` | Parks an unconfirmed student (the default) or instructor. It deliberately takes **no password**: the account carries an unusable placeholder until the emailed link is redeemed, so a sign-up for someone else's address can never leave a working credential behind. `ADMIN` is always refused. `INSTRUCTOR` needs the configured invite code; student sign-up needs the institution code when the deployment requires one. Email is normalised to lower case. Always 202 with the same message, whether or not the address was already registered, and starts no session. A confirmed address is left untouched; an unconfirmed one is replaced by the newest sign-up, which kills the older link. 403 when sign-up is closed or the code is wrong; 400 on field validation; 429 after 20 sign-ups from one client address in a rolling hour (configurable). |
+| `POST /auth/login` | `{ email, password }` | 200 `AuthResponse`. Wrong credentials **and a correct password on an unconfirmed address** are the same 401 `Invalid email or password`, so registration cannot be used to discover existing accounts. An address with no account is still compared against a throwaway BCrypt hash, so it costs the same work as a real one and response time does not reveal whether it exists. Five failures lock that email for 15 minutes by default, answered with 429. The lock is per running instance. |
 | `GET /auth/me` | — | Current `UserDto`, including live XP, level, streak and next-level threshold. A deleted account is 401. |
-| `POST /auth/password-reset/request` | `{ email }` | 202 with the same message whether or not the address exists. A single-use link is mailed; the token expires after 30 minutes by default. 429 after three requests for one address in a rolling hour. |
-| `POST /auth/password-reset/confirm` | `{ token, password }` | 204. Consumes the token, stores the new hash and revokes other sessions. 400 for an expired/invalid token, a reused token, or a password equal to the current one. |
-| `POST /auth/verify-email` | `{ token }` | 200 `{ message }`. Public because the link may be opened signed out. 400 for an invalid/expired token; a second confirmation says it is already confirmed. |
-| `POST /auth/verify-email/request` | `{ email }` | 202 with the same message for every address. Mails a new link only when an existing account is still unconfirmed; a transport failure is logged, not reported. 429 after three requests for one address in a rolling hour, whether or not it exists. |
+| `POST /auth/password-reset/request` | `{ email }` | 202 with the same message whether or not the address exists. A single-use link is mailed; the token expires after 30 minutes by default. 429 after three requests for one address, or 20 from one client address, in a rolling hour. |
+| `POST /auth/password-reset/confirm` | `{ token, password }` | 204. Consumes the token, stores the new hash and revokes other sessions. 400 for an expired/invalid token, a reused token, or a password equal to the current one. 429 after 20 redemption attempts from one client address in a rolling hour. |
+| `POST /auth/verify-email` | `{ token, password }` | 200 `{ message }`. Public because the link may be opened signed out. Confirms the address **and installs the password supplied here**, which is the only place an account gets one, so whoever holds the link chooses their own credential. 400 for an invalid, used, superseded or expired token, for a token belonging to an already confirmed account, and 400 on field validation. 429 after 20 redemption attempts from one client address in a rolling hour, so a public endpoint that hashes a password cannot be hammered. |
+| `POST /auth/verify-email/request` | `{ email }` | 202 with the same message for every address. Mails a new link only when an existing account is still unconfirmed; a transport failure is logged, not reported. 429 after three requests for one address (or 20 from one client address) in a rolling hour, whether or not it exists. |
 | `POST /auth/verify-email/resend` | — | 202 with the expiry sentence. Only a signed-in unconfirmed address may ask; 429 after the hourly limit; 502 when the transport rejects the message. |
 | `PATCH /auth/password` | `{ currentPassword, newPassword }` | 200 `AuthResponse`. Verifies the current password, rotates the hash, increments the token version (all other sessions are dead) and returns a fresh token for this browser. 400 when the current password is wrong or the new one is unchanged. |
 | `PATCH /auth/notification-preferences` | `{ deadlineEmails: boolean }` | 200 `UserDto`. Sets the daily digest preference; it follows the account between devices. |
 
-Registration does not sign the user in. The account cannot sign in until the mailed
-confirmation link is opened; login answers an unconfirmed address exactly as it
-answers a wrong password. A learner who lost the link uses the public
+Registration does not sign the user in and does not set a password. The account
+cannot sign in until the mailed confirmation link is opened, and redeeming that link
+is where its holder chooses the password; login answers an unconfirmed address
+exactly as it answers a wrong password. A learner who lost the link uses the public
 `/auth/verify-email/request` endpoint, which never reveals whether the address has an
 account.
 

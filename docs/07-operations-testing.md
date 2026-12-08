@@ -154,7 +154,8 @@ cd questlearn-backend
 mvn spring-boot:run -Dspring-boot.run.profiles=h2
 ```
 
-H2 stores everything in `./data/questlearn.mv.db` and opens `/h2-console`. It is a
+H2 stores everything in `./data/questlearn.mv.db`. The console is disabled by default; start
+with `H2_CONSOLE_ENABLED=true` to open `/h2-console`. It is a
 convenience profile, **not** a production substitute: it does not reproduce
 PostgreSQL's JSONB, constraints or Flyway behaviour, which is exactly why the
 integration suite runs against real PostgreSQL.
@@ -190,6 +191,7 @@ dangerous ones mandatory. The keys worth knowing:
 | Reset / verification | `RESET_TOKEN_MINUTES`, `RESET_MAX_PER_HOUR`, `VERIFICATION_TOKEN_HOURS`, `VERIFICATION_MAX_PER_HOUR` | 30 minutes / 3 per hour, 48 hours / 3 per hour. |
 | Reminders | `NOTIFICATIONS_ENABLED`, `NOTIFICATIONS_CRON`, `NOTIFICATIONS_DUE_SOON_DAYS`, `NOTIFICATIONS_RETENTION_DAYS` | Off; 07:00 UTC; a 7-day due-soon window; 120-day ledger retention. |
 | Login throttle | `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES` | 5 failures, 15-minute lock. In memory. |
+| Public endpoint limits | `RATE_LIMIT_WINDOW_MINUTES`, `RATE_LIMIT_REGISTER_PER_IP`, `RATE_LIMIT_VERIFICATION_REQUESTS_PER_IP`, `RATE_LIMIT_VERIFICATION_CONFIRMS_PER_IP`, `RATE_LIMIT_RESET_REQUESTS_PER_IP`, `RATE_LIMIT_RESET_CONFIRMS_PER_IP` | 60-minute window; 20 sign-ups, 20 confirmation requests, 20 confirmation redemptions, 20 reset requests and 20 reset redemptions per client address, counted separately per action. Behind nginx the forwarded address is used; a direct client cannot spoof it. |
 | AI | `GROQ_API_KEY`, `GROQ_REASONING_MODEL`, `GROQ_FALLBACK_MODEL`, `GROQ_TRANSCRIPTION_MODEL`, `AI_DAILY_LIMIT`, `AI_HOURLY_LIMIT`, `AI_MAX_CONCURRENT_VIVAS`, `AI_MAX_AUDIO_BYTES` | No key means AI answers 503; models `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `whisper-large-v3-turbo`; 150/day, 30/hour, 4 concurrent, 25 MB audio. `prod` lowers the audio cap to 8 MB. |
 | Course materials | `VERITY_ENABLED`, `VERITY_BASE_URL`, `VERITY_SERVICE_EMAIL`, `VERITY_SERVICE_PASSWORD`, `VERITY_MAX_FILE_BYTES`, `VERITY_MAX_MATERIALS_PER_COURSE`, `VERITY_CONNECT_TIMEOUT_MS`, `VERITY_READ_TIMEOUT_MS` | Off by default: the materials page answers 503. When on, `http://localhost:8080/api/v1`, 25 MB PDFs, 20 per course, 5 s connect / 120 s read. |
 | Lesson media | `MEDIA_STORAGE`, `MEDIA_VIDEO_DIR`, `MEDIA_UPLOAD_TTL_MINUTES`, `MEDIA_PLAYBACK_TTL_MINUTES`, `MEDIA_MAX_VIDEO_BYTES`, `MEDIA_S3_*` | `disk` in `./uploads/videos`; 15-minute upload links, 60-minute playback links, 100 MB per video. `s3` requires the bucket, endpoint and keys. |
@@ -321,7 +323,7 @@ Rebuild the frontend, restart the backend, then check:
 | --- | --- | --- |
 | default | local PostgreSQL demo | Flyway on, schema validated, 24-hour tokens, Swagger on, localhost CORS. |
 | `prod` | a real deployment | `JWT_SECRET` and `CORS_ORIGINS` are mandatory; student sign-up requires an institution code; Swagger is off; graceful shutdown with 30 s drain; 8-hour tokens; larger DB pool; 8 MB viva audio; bootstrap admin read once. |
-| `h2` | quick trial, no PostgreSQL | File-backed H2 in PostgreSQL mode, H2 console on. Not schema-equivalent, not for production. |
+| `h2` | quick trial, no PostgreSQL | File-backed H2 in PostgreSQL mode, H2 console off unless `H2_CONSOLE_ENABLED=true`. Not schema-equivalent, not for production. |
 | `it` | integration tests | Reads `IT_DB_URL`, `IT_DB_USER`, `IT_DB_PASSWORD`; used only by the PostgreSQL suite. |
 
 The JWT signing key has no default anywhere: an unset `JWT_SECRET` stops startup in
@@ -367,7 +369,7 @@ instructor, course, nodes and quiz, so it does not depend on the demo seed.
 reads the Surefire XML and fails if the class is missing, skipped, or reports fewer
 than ten tests. A green CI backend job means the PostgreSQL suite really ran.
 
-At the time of writing the backend suite is **272 tests across 32 test classes**
+At the time of writing the backend suite is **276 tests across 33 test classes**
 (unit plus PostgreSQL, 74 of them skipped locally because `IT_DB_URL` is unset). It
 covers grading, gamification arithmetic, deadline resolution, viva parsing and
 concurrency, quotas, telemetry, media storage, auth, admin rules and the admin
@@ -406,7 +408,7 @@ npx vitest run src/services/deadlines.test.js
 
 Vitest runs in jsdom. Playwright owns `e2e/`, and `vite.config.js` excludes that folder
 from Vitest so the two runners never collect each other's specs. At the time of
-writing there are **57 unit tests across 12 files**. They cover the change-password dialog, the
+writing there are **58 unit tests across 12 files**. They cover the change-password dialog, the
 verification banner, formatted text escaping, the deadline panel, MCQ selection, the
 quiz editor's JSON round-trip, dialog focus, deadline helpers, media URL detection,
 CSV quoting, the verification page and the course-materials page.
@@ -802,6 +804,7 @@ They are listed here so nobody plans around them by accident.
 | `403` on a course link | The course's `published`, `archivedAt`, `membershipRequired` | Publish it, restore it, or join with the class code. |
 | `403` on a quiz/viva | The node's status | Clear the prerequisite first; the tree must have been opened. |
 | `429` on login | `logs/backend.log` and `LOGIN_MAX_ATTEMPTS` | Wait out the lock or reset the password from admin. The counter is in memory, so a restart clears it. |
+| `429` on sign-up / confirmation / reset, or on redeeming a link | `RATE_LIMIT_*_PER_IP` | One client address used its window for that action. Separate from the per-email limit; both are in memory, so a restart clears them. |
 | `429` on viva | Concurrent viva count | Wait a few seconds; the permit pool is small on purpose. |
 | `503` on AI/viva | `GET /api/v1/ai/status` and `GROQ_API_KEY` | Configure the key; the rest of the app keeps working without it. |
 | `502` on viva / AI | Groq status and `logs/backend.log` | Upstream failure; retry later. Do not retry in a tight loop. |

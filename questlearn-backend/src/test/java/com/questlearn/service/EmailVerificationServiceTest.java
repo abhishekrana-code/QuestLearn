@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -36,12 +38,16 @@ class EmailVerificationServiceTest {
     private final EmailVerificationTokenRepository tokenRepository =
             mock(EmailVerificationTokenRepository.class);
     private final MailService mailService = mock(MailService.class);
+    private final LoginAttemptService loginAttemptService = mock(LoginAttemptService.class);
+    /** Low cost factor keeps the suite fast; production uses the default. */
+    private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
 
     private EmailVerificationService service;
 
     @BeforeEach
     void setUp() {
-        service = new EmailVerificationService(userRepository, tokenRepository, mailService, 48, 3);
+        service = new EmailVerificationService(userRepository, tokenRepository, mailService,
+                passwordEncoder, loginAttemptService, 48, 3);
         // Transport succeeds unless a test says otherwise.
         when(mailService.sendEmailVerification(any(), any(), any())).thenReturn(true);
     }
@@ -67,18 +73,37 @@ class EmailVerificationServiceTest {
     }
 
     @Test
-    void aValidTokenMarksTheAccountVerified() {
+    void aValidTokenMarksTheAccountVerifiedAndInstallsTheChosenPassword() {
         User user = user(7L, "verify@questlearn.dev");
         EmailVerificationToken token = token(user);
         when(tokenRepository.findByTokenHash(OneTimeTokens.sha256("raw-token")))
                 .thenReturn(Optional.of(token));
         when(tokenRepository.claim(eq(1L), any(Instant.class))).thenReturn(1);
 
-        service.verify("raw-token");
+        service.verify("raw-token", "chosen-at-confirmation");
 
         assertTrue(user.isEmailVerified());
+        assertTrue(passwordEncoder.matches("chosen-at-confirmation", user.getPasswordHash()));
         verify(userRepository).save(user);
         verify(tokenRepository).invalidateAllForUser(eq(7L), any(Instant.class));
+        verify(loginAttemptService).recordSuccess("verify@questlearn.dev");
+    }
+
+    @Test
+    void aTokenForAConfirmedAccountCannotRewriteItsPassword() {
+        User user = user(7L, "verify@questlearn.dev");
+        user.setEmailVerified(true);
+        user.setPasswordHash("$2a$04$already-a-confirmed-account");
+        EmailVerificationToken token = token(user);
+        when(tokenRepository.findByTokenHash(OneTimeTokens.sha256("raw-token")))
+                .thenReturn(Optional.of(token));
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.verify("raw-token", "chosen-at-confirmation"));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals("$2a$04$already-a-confirmed-account", user.getPasswordHash());
+        verify(tokenRepository, never()).claim(any(), any());
     }
 
     @Test
@@ -89,7 +114,8 @@ class EmailVerificationServiceTest {
         when(tokenRepository.findByTokenHash(OneTimeTokens.sha256("raw-token")))
                 .thenReturn(Optional.of(token));
 
-        ApiException error = assertThrows(ApiException.class, () -> service.verify("raw-token"));
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.verify("raw-token", "chosen-at-confirmation"));
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
         assertFalse(user.isEmailVerified());
@@ -104,7 +130,8 @@ class EmailVerificationServiceTest {
         when(tokenRepository.findByTokenHash(OneTimeTokens.sha256("raw-token")))
                 .thenReturn(Optional.of(token));
 
-        ApiException error = assertThrows(ApiException.class, () -> service.verify("raw-token"));
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.verify("raw-token", "chosen-at-confirmation"));
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
         verify(userRepository, never()).save(any());
@@ -119,7 +146,8 @@ class EmailVerificationServiceTest {
         // Another request claimed the row first.
         when(tokenRepository.claim(eq(1L), any(Instant.class))).thenReturn(0);
 
-        assertThrows(ApiException.class, () -> service.verify("raw-token"));
+        assertThrows(ApiException.class,
+                () -> service.verify("raw-token", "chosen-at-confirmation"));
 
         assertFalse(user.isEmailVerified());
         verify(userRepository, never()).save(any());

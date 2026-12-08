@@ -60,9 +60,10 @@ export async function verificationTokenFromLog(email) {
   throw new Error(`No confirmation email for ${email} appeared in ${logPath}.`);
 }
 
-export async function confirmRegistration(request, email) {
+export async function confirmRegistration(request, email, password = 'password123') {
   const token = await verificationTokenFromLog(email);
-  const response = await request.post('/api/v1/auth/verify-email', { data: { token } });
+  // The link holder chooses the password; sign-up does not carry one.
+  const response = await request.post('/api/v1/auth/verify-email', { data: { token, password } });
   expect(response.status(), `Confirming ${email}`).toBe(200);
 }
 
@@ -192,12 +193,12 @@ export async function publish(request, token, courseId, published) {
 
 export async function registerLearner(request, { name, email, password = 'password123' }) {
   const response = await request.post('/api/v1/auth/register', {
-    data: { name, email, password, role: 'STUDENT' },
+    data: { name, email, role: 'STUDENT' },
   });
   expect(response.status(), `Registering ${email} through the API`).toBe(202);
-  // Sign-in stays closed until the address is confirmed, so redeem the logged link
-  // first; only then can the fixture sign in.
-  await confirmRegistration(request, email);
+  // Sign-in stays closed until the address is confirmed, and the confirmation is
+  // also where the password is chosen, so redeem the logged link before signing in.
+  await confirmRegistration(request, email, password);
   return apiSignIn(request, email, password);
 }
 

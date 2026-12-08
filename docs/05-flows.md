@@ -12,11 +12,11 @@ The shortest path through the product, and the one every other flow supports.
 1. **Landing.** A signed-out visitor opens `/`. `HomeRoute` renders `Landing` without
    calling the API, so the page works while the backend is starting. The product
    tabs are live demo panels, not screenshots.
-2. **Registration.** `Register` posts `/auth/register`. `AuthService` validates the
-   address and password, hashes the password, creates the account with the chosen
-   role (student or instructor), and returns a token plus the `AuthUser` body.
-   `AuthContext.persistSession` stores both, and `HomeRoute` sends a student to
-   `/dashboard`.
+2. **Registration.** `Register` posts `/auth/register` (name, email, role, invite
+   code — no password). `AuthService` validates the invite code and parks an
+   unconfirmed account carrying an unusable placeholder hash, then mails the
+   confirmation link. No session starts and no credential exists yet; the page sends
+   the visitor to `/login` with a "check your inbox" notice.
 3. **Dashboard.** `StudentDashboard` loads `/courses`, `/leaderboard`,
    `/me/deadlines` and `/me/next` in parallel. With no enrolments it still shows the
    catalogue rather than an empty page.
@@ -56,7 +56,9 @@ removed.
 1. `Login` calls `AuthContext.login` → `POST /auth/login`.
 2. `AuthService` checks the password hash and the login-lockout counter. A bad
    password increments the counter; too many failures lock that account for a while.
-   Lockout state is in memory, so it is per running instance.
+   Lockout state is in memory, so it is per running instance. An address with no
+   account is compared against a throwaway hash, so it costs the same time as a
+   wrong password.
 3. Success returns `{ token, user }`. The token is a signed JWT; the user body
    carries role, XP, level, streak, verification state and notification preference.
 4. The token is stored under `questlearn.token`, the user under `questlearn.user`.
@@ -79,19 +81,25 @@ frontend guard is for clarity, not security.
 ### Verification
 
 1. Registration sends a confirmation mail through `MailService` (SMTP when
-   configured, otherwise a logged development adapter).
+   configured, otherwise a logged development adapter). The sign-up form carries no
+   password, so the message cannot hand anyone a credential.
 2. Login checks the password and then `emailVerified`. An unconfirmed account gets
    the same `401 Invalid email or password` as a wrong password, so signing in cannot
    reveal whether the address already existed. No session is issued.
-3. The emailed link opens `/verify-email?token=…`; `VerifyEmail` posts the token
-   once (a ref guard prevents the development double-effect from consuming it twice).
-4. `EmailVerificationService` checks expiry and single use, marks the address
-   confirmed, and the page offers sign-in. `EmailVerificationBanner` remains for an
-   unconfirmed session, but the login gate means one cannot normally exist.
+3. The emailed link opens `/verify-email?token=…`; `VerifyEmail` asks for the
+   password the account will use and posts `{ token, password }` once (a ref guard
+   prevents a double submit from consuming the link twice).
+4. `EmailVerificationService` checks expiry and single use, installs that password,
+   marks the address confirmed, and the page offers sign-in. A link held by anyone
+   else cannot activate a credential, because the password is chosen at redemption,
+   not at sign-up. `EmailVerificationBanner` remains for an unconfirmed session, but
+   the login gate means one cannot normally exist.
 5. Resend from the signed-out page is `POST /auth/verify-email/request`; it always
    answers the same 202, mails only an unconfirmed account, and throttles every
-   address alike. The authenticated `POST /auth/verify-email/resend` remains for a
-   signed-in unconfirmed session and can report a transport failure.
+   address alike. One client address is capped separately (20 requests an hour by
+   default), so cycling addresses cannot flood inboxes. The authenticated
+   `POST /auth/verify-email/resend` remains for a signed-in unconfirmed session and
+   can report a transport failure.
 
 The link can be opened signed out; confirmation is about the address, not the
 session.

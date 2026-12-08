@@ -24,8 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,17 +58,17 @@ class AuthServiceTest {
     // ------------------------------------------------------------ registration
 
     @Test
-    void studentSignUpNormalisesTheEmailAndHashesThePassword() {
-        when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(false);
+    void studentSignUpNormalisesTheEmailAndInstallsNoPassword() {
+        when(userRepository.findByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(Optional.empty());
 
         User saved = registered(authService, new RegisterRequest(
-                "  Leo the Learner  ", "  LEO@QuestLearn.dev ", "secret123", Role.STUDENT, null));
+                "  Leo the Learner  ", "  LEO@QuestLearn.dev ", Role.STUDENT, null));
 
         assertEquals("leo@questlearn.dev", saved.getEmail());
         assertEquals("Leo the Learner", saved.getName());
         assertEquals(Role.STUDENT, saved.getRole());
-        assertTrue(passwordEncoder.matches("secret123", saved.getPasswordHash()),
-                "the stored value must be a BCrypt hash of the password");
+        assertFalse(passwordEncoder.matches("secret123", saved.getPasswordHash()),
+                "sign-up must not leave a password chosen by whoever filled in the form");
         assertFalse(saved.isEmailVerified(),
                 "a new sign-up starts unverified");
         verify(emailVerificationService).issue(saved);
@@ -73,10 +76,10 @@ class AuthServiceTest {
 
     @Test
     void studentSignUpWithoutARoleBecomesAStudent() {
-        when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(false);
+        when(userRepository.findByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(Optional.empty());
 
         User saved = registered(authService, new RegisterRequest(
-                "Leo the Learner", "leo@questlearn.dev", "secret123", null, null));
+                "Leo the Learner", "leo@questlearn.dev", null, null));
 
         assertEquals(Role.STUDENT, saved.getRole(),
                 "an omitted role must not be rejected, and must never grant more than STUDENT");
@@ -85,7 +88,7 @@ class AuthServiceTest {
     @Test
     void adminAccountsCannotBeSelfRegistered() {
         ApiException error = assertThrows(ApiException.class, () -> authService.register(
-                new RegisterRequest("Aria", "aria@questlearn.dev", "secret123", Role.ADMIN, null)));
+                new RegisterRequest("Aria", "aria@questlearn.dev", Role.ADMIN, null)));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(userRepository, never()).save(any());
     }
@@ -93,7 +96,7 @@ class AuthServiceTest {
     @Test
     void instructorSignUpWithoutAnInviteCodeIsRejected() {
         ApiException error = assertThrows(ApiException.class, () -> authService.register(
-                new RegisterRequest("Kade", "kade@questlearn.dev", "secret123", Role.INSTRUCTOR, null)));
+                new RegisterRequest("Kade", "kade@questlearn.dev", Role.INSTRUCTOR, null)));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(userRepository, never()).save(any());
     }
@@ -101,38 +104,67 @@ class AuthServiceTest {
     @Test
     void instructorSignUpWithAWrongInviteCodeIsRejected() {
         ApiException error = assertThrows(ApiException.class, () -> authService.register(
-                new RegisterRequest("Kade", "kade@questlearn.dev", "secret123", Role.INSTRUCTOR, "guess")));
+                new RegisterRequest("Kade", "kade@questlearn.dev", Role.INSTRUCTOR, "guess")));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(userRepository, never()).save(any());
     }
 
     @Test
     void instructorSignUpWithTheInviteCodeSucceeds() {
-        when(userRepository.existsByEmailIgnoreCase("kade@questlearn.dev")).thenReturn(false);
+        when(userRepository.findByEmailIgnoreCase("kade@questlearn.dev")).thenReturn(Optional.empty());
 
         User saved = registered(authService, new RegisterRequest(
-                "Professor Kade", "kade@questlearn.dev", "secret123", Role.INSTRUCTOR, INVITE));
+                "Professor Kade", "kade@questlearn.dev", Role.INSTRUCTOR, INVITE));
 
         assertEquals(Role.INSTRUCTOR, saved.getRole());
     }
 
     @Test
     void registeringAnExistingEmailLooksLikeANewSignUp() {
-        when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(true);
+        User confirmed = existingUser(3L, "leo@questlearn.dev", Role.STUDENT, "secret123");
+        when(userRepository.findByEmailIgnoreCase("leo@questlearn.dev"))
+                .thenReturn(Optional.of(confirmed));
 
         authService.register(new RegisterRequest(
-                "Leo", "leo@questlearn.dev", "secret123", Role.STUDENT, null));
+                "Leo", "leo@questlearn.dev", Role.STUDENT, null));
 
-        // No error and no account: the caller must not learn that the address exists.
+        // No error and no change: the caller must not learn that the address exists.
         verify(userRepository, never()).save(any());
         verify(emailVerificationService, never()).issue(any());
     }
 
     @Test
+    void anUnconfirmedAddressIsHandedToTheNewestSignUp() {
+        // A pre-registration from someone else, carrying a password of their choosing.
+        User pending = User.builder()
+                .id(9L)
+                .name("Not the Victim")
+                .email("victim@questlearn.dev")
+                .passwordHash(passwordEncoder.encode("attacker-pass"))
+                .role(Role.STUDENT)
+                .totalXp(0)
+                .currentLevel(1)
+                .streakDays(0)
+                .emailVerified(false)
+                .build();
+        when(userRepository.findByEmailIgnoreCase("victim@questlearn.dev"))
+                .thenReturn(Optional.of(pending));
+
+        authService.register(new RegisterRequest(
+                "The Victim", "victim@questlearn.dev", Role.STUDENT, null));
+
+        assertEquals("The Victim", pending.getName());
+        verify(userRepository).save(pending);
+        assertFalse(passwordEncoder.matches("attacker-pass", pending.getPasswordHash()),
+                "the earlier sign-up's password must not survive until confirmation");
+        verify(emailVerificationService).issue(pending);
+    }
+
+    @Test
     void aFreshRegistrationCannotSignInUntilTheAddressIsConfirmed() {
-        when(userRepository.existsByEmailIgnoreCase("new@questlearn.dev")).thenReturn(false);
+        when(userRepository.findByEmailIgnoreCase("new@questlearn.dev")).thenReturn(Optional.empty());
         User saved = registered(authService, new RegisterRequest(
-                "New Learner", "new@questlearn.dev", "secret123", Role.STUDENT, null));
+                "New Learner", "new@questlearn.dev", Role.STUDENT, null));
         when(userRepository.findByEmailIgnoreCase("new@questlearn.dev"))
                 .thenReturn(Optional.of(saved));
 
@@ -145,9 +177,11 @@ class AuthServiceTest {
         verify(loginAttemptService).recordFailure("new@questlearn.dev");
         verify(loginAttemptService, never()).recordSuccess(any());
 
+        // The confirmation link is the only place a password comes from.
+        saved.setPasswordHash(passwordEncoder.encode("chosen-at-confirmation"));
         saved.setEmailVerified(true);
         AuthResponse response = authService.login(
-                new LoginRequest("new@questlearn.dev", "secret123"));
+                new LoginRequest("new@questlearn.dev", "chosen-at-confirmation"));
         assertEquals("signed-token", response.token(),
                 "opening the confirmation link must unlock sign-in");
     }
@@ -155,13 +189,12 @@ class AuthServiceTest {
     @Test
     void anExistingAddressAnswersLoginExactlyLikeAFreshOne() {
         User existing = existingUser(3L, "leo@questlearn.dev", Role.STUDENT, "secret123");
-        when(userRepository.existsByEmailIgnoreCase("leo@questlearn.dev")).thenReturn(true);
         when(userRepository.findByEmailIgnoreCase("leo@questlearn.dev"))
                 .thenReturn(Optional.of(existing));
 
         // An attacker registers the victim's address with a password of their own.
         authService.register(new RegisterRequest(
-                "Not Leo", "leo@questlearn.dev", "attacker-pass", Role.STUDENT, null));
+                "Not Leo", "leo@questlearn.dev", Role.STUDENT, null));
 
         ApiException error = assertThrows(ApiException.class,
                 () -> authService.login(new LoginRequest("leo@questlearn.dev", "attacker-pass")));
@@ -185,6 +218,24 @@ class AuthServiceTest {
         ApiException error = assertThrows(ApiException.class,
                 () -> authService.login(new LoginRequest("ghost@questlearn.dev", "secret123")));
         assertEquals(HttpStatus.UNAUTHORIZED, error.getStatus());
+    }
+
+    @Test
+    void anUnknownAddressStillPaysForAPasswordCheck() {
+        PasswordEncoder counting = spy(new BCryptPasswordEncoder(4));
+        AuthService service = new AuthService(userRepository, counting, jwtUtil,
+                loginAttemptService, emailVerificationService, INVITE, "", false);
+        when(userRepository.findByEmailIgnoreCase("ghost@questlearn.dev"))
+                .thenReturn(Optional.empty());
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.login(new LoginRequest("ghost@questlearn.dev", "secret123")));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, error.getStatus());
+        // The BCrypt comparison is what a response time would reveal; it has to run
+        // even when there is no stored hash to compare against.
+        verify(counting).matches(eq("secret123"), anyString());
+        verify(loginAttemptService).recordFailure("ghost@questlearn.dev");
     }
 
     @Test
@@ -261,10 +312,10 @@ class AuthServiceTest {
 
     @Test
     void studentSignUpWithTheInstitutionCodeSucceeds() {
-        when(userRepository.existsByEmailIgnoreCase("mira@questlearn.dev")).thenReturn(false);
+        when(userRepository.findByEmailIgnoreCase("mira@questlearn.dev")).thenReturn(Optional.empty());
 
         User saved = registered(gatedService(true), new RegisterRequest(
-                "Mira the Mage", "mira@questlearn.dev", "secret123", Role.STUDENT, STUDENT_CODE));
+                "Mira the Mage", "mira@questlearn.dev", Role.STUDENT, STUDENT_CODE));
 
         assertEquals(Role.STUDENT, saved.getRole());
     }
@@ -272,7 +323,7 @@ class AuthServiceTest {
     @Test
     void studentSignUpWithAWrongInstitutionCodeIsRejected() {
         ApiException error = assertThrows(ApiException.class, () -> gatedService(true).register(
-                new RegisterRequest("Mira", "mira@questlearn.dev", "secret123", Role.STUDENT, "guess")));
+                new RegisterRequest("Mira", "mira@questlearn.dev", Role.STUDENT, "guess")));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(userRepository, never()).save(any());
     }
@@ -280,7 +331,7 @@ class AuthServiceTest {
     @Test
     void studentSignUpWithoutAnyCodeIsRejectedWhenTheCodeIsConfigured() {
         ApiException error = assertThrows(ApiException.class, () -> gatedService(false).register(
-                new RegisterRequest("Mira", "mira@questlearn.dev", "secret123", Role.STUDENT, null)));
+                new RegisterRequest("Mira", "mira@questlearn.dev", Role.STUDENT, null)));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(userRepository, never()).save(any());
     }
@@ -291,7 +342,7 @@ class AuthServiceTest {
                 loginAttemptService, emailVerificationService, INVITE, "", true);
 
         ApiException error = assertThrows(ApiException.class, () -> unconfigured.register(
-                new RegisterRequest("Mira", "mira@questlearn.dev", "secret123", Role.STUDENT, "")));
+                new RegisterRequest("Mira", "mira@questlearn.dev", Role.STUDENT, "")));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         assertEquals("Student sign-up is closed on this deployment.", error.getMessage());
         verify(userRepository, never()).save(any());
@@ -299,10 +350,10 @@ class AuthServiceTest {
 
     @Test
     void institutionCodeIgnoresCaseAndSurroundingWhitespace() {
-        when(userRepository.existsByEmailIgnoreCase("mira@questlearn.dev")).thenReturn(false);
+        when(userRepository.findByEmailIgnoreCase("mira@questlearn.dev")).thenReturn(Optional.empty());
 
         User saved = registered(gatedService(true), new RegisterRequest(
-                "Mira", "mira@questlearn.dev", "secret123", Role.STUDENT, "  CLASS-Of-2026 "));
+                "Mira", "mira@questlearn.dev", Role.STUDENT, "  CLASS-Of-2026 "));
 
         assertEquals(Role.STUDENT, saved.getRole());
     }
@@ -310,7 +361,7 @@ class AuthServiceTest {
     @Test
     void theStudentCodeCannotCreateAnInstructor() {
         ApiException error = assertThrows(ApiException.class, () -> gatedService(true).register(
-                new RegisterRequest("Kade", "kade@questlearn.dev", "secret123", Role.INSTRUCTOR,
+                new RegisterRequest("Kade", "kade@questlearn.dev", Role.INSTRUCTOR,
                         STUDENT_CODE)));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatus());
         verify(userRepository, never()).save(any());

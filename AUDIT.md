@@ -1,6 +1,6 @@
 # QuestLearn product audit
 
-**Date:** 13 November 2026 (last updated 14 November 2026)
+**Date:** 13 November 2026 (last updated 4 December 2026)
 **Auditor stance:** signed-in administrator testing the product as a school would.
 **Scope:** authentication, student learning flow, instructor authoring, admin moderation,
 accessibility, security posture, production profile, CI, and the deployment runbook.
@@ -59,10 +59,10 @@ with per-account opt-out and a dedupe ledger.
 | Accessibility | 9/10 | Lighthouse 100 / 100 / 100 on the landing page (a11y, best practices, SEO); visible focus rings; reduced-motion support |
 | Student learning flow | 8/10 | Skill tree → lesson → quiz → viva, with XP and a progress page that reads well |
 | Instructor authoring | 8/10 | Five-step studio, AI draft builder, quiz and video editors |
-| Admin and account management | 8/10 | Moderation, account search, the audit feed and course rosters work; no pagination |
+| Admin and account management | 8/10 | Moderation, paged account search, role changes, resets, deletion, the audit feed and course rosters work |
 | Authentication and security | 9/10 | Role enforcement, throttling, revocable sessions and soft email verification |
-| Classroom operations | 8/10 | Enrollment, cohorts with join codes, rosters, per-learner history, CSV export, a class leaderboard and advisory deadlines with an opt-out digest; no per-class deadline override |
-| Reliability and observability | 5/10 | Health endpoint only; no metrics, tracing or error aggregation |
+| Classroom operations | 9/10 | Enrollment, cohorts with join codes, rosters, per-learner history, CSV export, a class leaderboard, advisory deadlines with per-class overrides and an opt-out digest |
+| Reliability and observability | 7/10 | Health endpoint, request ids, p50/p95/p99 telemetry, an error ledger and an admin view; no external error aggregation or tracing |
 | Tests and CI | 8/10 | Real PostgreSQL in CI, guards against silently skipped tests, both halves gated |
 | Deployment and documentation | 8/10 | `DEPLOY.md` covers TLS, backups, upgrades and known limits |
 | Responsive and mobile | 8/10 | Verified at 375 px; no horizontal scroll or clipped controls |
@@ -179,12 +179,14 @@ inside the product. **All four P0 findings are now closed.**
    and deduplicated by learner, node, kind and due date so reruns cannot duplicate an
    inbox entry while a moved deadline may notify again. Per-class overrides are not in
    v1 - a deadline belongs to the node and applies to the whole course.
-5. **Media lives on one server's disk.** Backups must include `uploads/videos`
-   (documented), but there is no object storage, CDN or transcoding, and a 100 MB
-   phone video is hostile to a slow connection.
-6. **Dependency advisories.** `npm audit` reports 2 critical, 1 high and 5 moderate,
-   all in the Vite/Vitest/react-router toolchain and all requiring major upgrades
-   (Vite 8, Vitest 5, react-router 7).
+5. **Media storage: CLOSED.** `MEDIA_STORAGE=s3` moves lesson video to any
+   S3-compatible bucket (AWS S3, Cloudflare R2, MinIO) with a startup check, presigned
+   uploads and signed playback; `disk` stays the zero-setup default. There is still no
+   CDN or transcoding, and a 100 MB phone video is hostile to a slow connection.
+6. **Dependency advisories: CLOSED.** Vite 8, Vitest 5 and react-router 7 were
+   adopted, and `npm audit` now reports 0 vulnerabilities; `npm audit --omit=dev` is
+   clean for the production bundle. Spring Framework is pinned to 6.2.19 for the
+   published Spring CVEs.
 7. **`/admin/users` pagination: CLOSED.** The list takes `page` and `size`
    (default 25, capped at 100) and returns `users`, `total`, `page`, `size` and
    `totalPages`, so the page can say "26–50 of 2,000" and a request cannot ask for
@@ -209,10 +211,11 @@ inside the product. **All four P0 findings are now closed.**
 
 ### P2: later
 
-10. Certificates of completion, CSV import of students, SSO/LTI, i18n, teacher
-    analytics dashboards, Playwright end-to-end tests, load testing, richer metrics
-    (`/actuator/health` is the only exposed actuator endpoint), an accessibility
-    statement page, and a documented data-retention policy.
+10. Certificates of completion, SSO/LTI, i18n, load testing, an external error
+    aggregator/tracing, and a third-party accessibility audit. Already shipped since
+    this item was written: student CSV import, teacher analytics, Playwright end-to-end
+    tests, admin metrics (`/actuator/metrics` and `/admin/telemetry`), the
+    `/accessibility` statement, and a documented retention policy in `DEPLOY.md`.
 11. **Admin progress reset: CLOSED.** `DELETE /admin/users/{userId}/modules/{moduleId}/progress`
     now has a Reset button on each node of a learner's detail page, and it is open to
     the course's own instructor as well as admins (the service refuses any course the
@@ -289,6 +292,34 @@ Totals for the pass: 210 backend tests (58 integration skipped locally without
 thirteen browser tests across five files (smoke, next node, studio, admin, mobile
 menu) passing against the published build.
 
+
+### The security-hardening pass (4 December 2026)
+
+| Change | Why | Evidence |
+|---|---|---|
+| `User.passwordHash` is `@JsonIgnore`d | Any future endpoint that returns the entity cannot serialise a BCrypt hash | `UserJsonTest`; removing the annotation makes it fail on the `$2a$10$` value |
+| The H2 console is off unless `H2_CONSOLE_ENABLED=true` | A local profile must not publish a database console on the network | `application-h2.properties` (`web-allow-others=false`) |
+| Spring Framework pinned to 6.2.19 via `<spring-framework.version>` | CVE-2025-22233, CVE-2025-41242 and CVE-2026-41843 are fixed from 6.2.7, 6.2.10 and 6.2.19; no Boot-line migration needed | `dependency:tree` reports 6.2.19; `mvn -B test` green |
+
+Suite at this point: **276 backend tests across 33 classes** (74 PostgreSQL tests skip
+locally without `IT_DB_URL`), **58 frontend tests across 12 files**, **23 Playwright
+tests across 6 specs**, and `npm audit --omit=dev` clean.
+
+### The authentication-hardening pass (8 December 2026)
+
+| Change | Why | Evidence |
+|---|---|---|
+| Sign-up accepts no password | Pre-registration takeover: anyone could sign a victim's address up with a password of their own, and the victim's click on the confirmation link would hand them the account | `RegisterRequest` carries no password and the unconfirmed row holds an unusable hash; `VerifyEmailRequest` is `{token, password}`, so only the link holder installs a credential; `RegistrationPreHijackTest` (4 tests) walks both the takeover and the legitimate path |
+| Per-client-address limits on all five public auth paths | The per-email throttles cannot see an attacker cycling fresh addresses; sign-up, confirmation and reset requests cost a BCrypt hash or an email even when refused, and both link redemptions are public | `IpRateLimiter` with `ClientAddresses`, asserted in `AuthController` before any service call: 20 sign-ups, 20 confirmation requests, 20 confirmation redemptions, 20 reset requests and 20 reset redemptions per address per rolling hour (`RATE_LIMIT_*_PER_IP`), each action in its own bucket so one refusal cannot spend another's budget; live: the 21st distinct-email reset request from one address answered 429, and a clean restart answered 202 again |
+| Sign-in timing no longer reveals an unknown address | An address with no account was rejected in microseconds, so response time enumerated registered emails | The unknown branch compares the submitted password against a decoy BCrypt hash built at startup, records a failure and throws the same `401 Invalid email or password`; `AuthServiceTest` and two integration tests; measured 0.076 s / 0.083 s (unknown) against 0.077 s / 0.081 s (known, wrong password) |
+
+The client address is `remoteAddr` unless the peer is loopback or private, in which case
+the rightmost `X-Forwarded-For` (then `X-Real-IP`) entry is used: the bundled nginx still
+yields per-client limits, while a direct public client cannot spoof the header.
+
+Suite after the pass: **303 backend tests** (76 PostgreSQL integration tests, run against
+a throwaway `postgres:16-alpine`), 0 failures and nothing skipped; `npm audit --omit=dev`
+reports 0 vulnerabilities.
 
 ---
 

@@ -11,11 +11,14 @@ import com.questlearn.dto.PasswordResetRequest;
 import com.questlearn.dto.RegisterRequest;
 import com.questlearn.dto.UserDto;
 import com.questlearn.dto.VerifyEmailRequest;
+import com.questlearn.security.ClientAddresses;
 import com.questlearn.service.AuthService;
 import com.questlearn.service.EmailVerificationService;
+import com.questlearn.service.IpRateLimiter;
 import com.questlearn.service.PasswordResetService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -39,19 +42,28 @@ public class AuthController {
     private final AuthService authService;
     private final PasswordResetService passwordResetService;
     private final EmailVerificationService emailVerificationService;
+    private final IpRateLimiter ipRateLimiter;
 
     /**
-     * Creates the account but starts no session: signing in after registering is a
-     * separate step, which is what lets a new and an already-registered address get
-     * the exact same answer.
+     * Parks the sign-up and mails a confirmation link. No session starts and no
+     * password is accepted: the link is where its owner chooses one, which is what
+     * lets a new and an already-registered address get the exact same answer.
+     *
+     * <p>One client address may only start so many sign-ups in a window, counted
+     * before the row is written or the mail is sent; a sign-up costs a BCrypt hash
+     * and a message even when the address is already registered.</p>
      */
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(summary = "Register a Student or Instructor account")
-    public Map<String, String> register(@Valid @RequestBody RegisterRequest request) {
+    public Map<String, String> register(@Valid @RequestBody RegisterRequest request,
+                                        HttpServletRequest http) {
+        ipRateLimiter.assertAllowed(IpRateLimiter.Action.REGISTER,
+                ClientAddresses.resolve(http));
         authService.register(request);
         return Map.of("message",
-                "If that email is new, check your inbox to confirm it before signing in.");
+                "If that email is new, check your inbox: the link confirms your address "
+                        + "and lets you choose your password.");
     }
 
     @PostMapping("/login")
@@ -73,7 +85,12 @@ public class AuthController {
     @PostMapping("/password-reset/request")
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(summary = "Request a single-use password reset link")
-    public Map<String, String> requestPasswordReset(@Valid @RequestBody PasswordResetRequest request) {
+    public Map<String, String> requestPasswordReset(@Valid @RequestBody PasswordResetRequest request,
+                                                    HttpServletRequest http) {
+        // The per-address throttle below cannot see an attacker cycling addresses, so
+        // the caller's network gets its own ceiling too.
+        ipRateLimiter.assertAllowed(IpRateLimiter.Action.PASSWORD_RESET_REQUEST,
+                ClientAddresses.resolve(http));
         passwordResetService.request(request.email());
         return Map.of("message",
                 "If that email belongs to an account, a reset link is on its way. "
@@ -81,23 +98,38 @@ public class AuthController {
                         + " minutes and can be used once.");
     }
 
-    /** Step two: redeem the token and set a new password. Signs other sessions out. */
+    /**
+     * Step two: redeem the token and set a new password. Signs other sessions out.
+     *
+     * <p>Public, so the caller's network gets a ceiling of its own: a submitted token
+     * costs a lookup and a BCrypt hash whether or not it exists.</p>
+     */
     @PostMapping("/password-reset/confirm")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Operation(summary = "Set a new password using a reset token")
-    public void confirmPasswordReset(@Valid @RequestBody PasswordResetConfirmRequest request) {
+    public void confirmPasswordReset(@Valid @RequestBody PasswordResetConfirmRequest request,
+                                     HttpServletRequest http) {
+        ipRateLimiter.assertAllowed(IpRateLimiter.Action.PASSWORD_RESET_CONFIRM,
+                ClientAddresses.resolve(http));
         passwordResetService.confirm(request.token(), request.password());
     }
 
     /**
-     * Redeems an address-confirmation link. Public because the link may be opened
-     * in a browser that is not signed in; possession of the token is the proof.
+     * Redeems an address-confirmation link and sets the password its holder chose.
+     * Public because the link may be opened in a browser that is not signed in;
+     * possession of the token is the proof, and it is the only thing that may
+     * install a credential on an account that sign-up left passwordless. Because it
+     * is public and every submitted token costs a hash, one client address may only
+     * make so many attempts in a window.
      */
     @PostMapping("/verify-email")
-    @Operation(summary = "Confirm an email address using the link token")
-    public Map<String, String> verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
-        emailVerificationService.verify(request.token());
-        return Map.of("message", "Email confirmed. Your account is fully set up.");
+    @Operation(summary = "Confirm an email address and choose its password")
+    public Map<String, String> verifyEmail(@Valid @RequestBody VerifyEmailRequest request,
+                                           HttpServletRequest http) {
+        ipRateLimiter.assertAllowed(IpRateLimiter.Action.VERIFY_EMAIL_CONFIRM,
+                ClientAddresses.resolve(http));
+        emailVerificationService.verify(request.token(), request.password());
+        return Map.of("message", "Email confirmed. Sign in with the password you just chose.");
     }
 
     /**
@@ -109,7 +141,9 @@ public class AuthController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(summary = "Request a new confirmation link for an unconfirmed address")
     public Map<String, String> requestEmailVerification(
-            @Valid @RequestBody EmailVerificationRequest request) {
+            @Valid @RequestBody EmailVerificationRequest request, HttpServletRequest http) {
+        ipRateLimiter.assertAllowed(IpRateLimiter.Action.VERIFY_EMAIL_REQUEST,
+                ClientAddresses.resolve(http));
         emailVerificationService.request(request.email());
         return Map.of("message",
                 "If that address belongs to an unconfirmed account, a new confirmation link is on its way. "

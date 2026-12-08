@@ -62,6 +62,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class QuestLearnApiIntegrationTest {
 
     private static final String PASSWORD = "it-password-123";
+    /** Chosen while redeeming the emailed link, never on the sign-up form. */
+    private static final String CONFIRM_PASSWORD = "confirmed-pass-123";
     private static final String STUDENT_CODE = "TEST-CODE-1234";
 
     @Autowired
@@ -230,6 +232,15 @@ class QuestLearnApiIntegrationTest {
                 .andReturn();
     }
 
+    /** Times a sign-in that must be refused, in whole milliseconds. */
+    private long timeRejectedLogin(String email, String password) throws Exception {
+        long started = System.nanoTime();
+        MvcResult result = loginAttempt(email, password);
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+        assertThat(result.getResponse().getStatus()).isEqualTo(401);
+        return elapsedMs;
+    }
+
     /** Requests a reset and returns the raw token the mailer was handed. */
     private String requestReset(String email) throws Exception {
         mvc.perform(post("/api/v1/auth/password-reset/request")
@@ -264,10 +275,16 @@ class QuestLearnApiIntegrationTest {
         return token.getAllValues().get(token.getAllValues().size() - 1);
     }
 
+    /** Redeems a confirmation link, choosing the account's password as its holder. */
     private MvcResult verifyEmail(String rawToken) throws Exception {
+        return verifyEmail(rawToken, CONFIRM_PASSWORD);
+    }
+
+    private MvcResult verifyEmail(String rawToken, String password) throws Exception {
         return mvc.perform(post("/api/v1/auth/verify-email")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsString(java.util.Map.of("token", rawToken))))
+                        .content(json.writeValueAsString(
+                                java.util.Map.of("token", rawToken, "password", password))))
                 .andReturn();
     }
 
@@ -444,10 +461,39 @@ class QuestLearnApiIntegrationTest {
 
         assertThat(verifyEmail(rawToken).getResponse().getStatus()).isEqualTo(200);
 
-        String session = login(email);
+        // The confirmation link is where the password was chosen; the one typed on
+        // the sign-up form (which no longer travels) is not a credential.
+        String session = login(email, CONFIRM_PASSWORD);
         mvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + session))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.emailVerified").value(true));
+    }
+
+    @Test
+    void anUnknownAddressAndAWrongPasswordAreIndistinguishable() throws Exception {
+        MvcResult unknown = loginAttempt("nobody@it.test", "wrong-password-1");
+        MvcResult known = loginAttempt("learner@it.test", "wrong-password-1");
+
+        assertThat(unknown.getResponse().getStatus()).isEqualTo(401);
+        assertThat(known.getResponse().getStatus()).isEqualTo(401);
+        assertThat(json.readTree(unknown.getResponse().getContentAsString())
+                .path("message").asText())
+                .isEqualTo("Invalid email or password")
+                .isEqualTo(json.readTree(known.getResponse().getContentAsString())
+                        .path("message").asText());
+    }
+
+    @Test
+    void anUnknownAddressCostsTheSameBcryptWorkAsAKnownOne() throws Exception {
+        learnerWithEmail("timing.known@it.test");
+
+        long known = timeRejectedLogin("timing.known@it.test", "wrong-password-1");
+        long unknown = timeRejectedLogin("timing.unknown@it.test", "wrong-password-1");
+
+        // A floor rather than a precision check: before the decoy comparison the
+        // unknown address was answered in microseconds, without touching BCrypt.
+        assertThat(known).isGreaterThanOrEqualTo(20L);
+        assertThat(unknown).isGreaterThanOrEqualTo(20L);
     }
 
     @Test
@@ -1518,7 +1564,7 @@ class QuestLearnApiIntegrationTest {
 
         assertThat(verifyEmail(rawToken).getResponse().getStatus()).isEqualTo(200);
 
-        String session = login(email);
+        String session = login(email, CONFIRM_PASSWORD);
         mvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + session))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.emailVerified").value(true));
@@ -1580,7 +1626,7 @@ class QuestLearnApiIntegrationTest {
         assertThat(verifyEmail(rawToken).getResponse().getStatus()).isEqualTo(200);
 
         mvc.perform(post("/api/v1/auth/verify-email/resend")
-                        .header("Authorization", "Bearer " + login(email)))
+                        .header("Authorization", "Bearer " + login(email, CONFIRM_PASSWORD)))
                 .andExpect(status().isBadRequest());
 
         assertThat(jdbc.queryForObject(

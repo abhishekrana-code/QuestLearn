@@ -31,37 +31,63 @@ function renderAt(path) {
   );
 }
 
+function choosePassword(value = 'chosen-at-confirmation') {
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value } });
+  fireEvent.click(screen.getByRole('button', { name: /confirm and set password/i }));
+}
+
 describe('VerifyEmail', () => {
   beforeEach(() => {
     post.mockReset();
     refreshProfile.mockReset();
-    auth.user = { id: 3, emailVerified: false };
+    auth.user = null;
   });
 
-  it('redeems the token and refreshes the signed-in profile', async () => {
+  it('only redeems the link once its holder has chosen a password', async () => {
     post.mockResolvedValue({
-      data: { message: 'Email confirmed. Your account is fully set up.' },
+      data: { message: 'Email confirmed. Sign in with the password you just chose.' },
     });
     refreshProfile.mockResolvedValue({});
 
     renderAt('/verify-email?token=raw-token');
 
+    // Nothing is sent on load: the password has to come from the person with the link.
+    expect(screen.getByText(/choose your password/i)).not.toBeNull();
+    expect(post).not.toHaveBeenCalled();
+
+    choosePassword();
+
     await waitFor(() =>
-      expect(post).toHaveBeenCalledWith('/auth/verify-email', { token: 'raw-token' }),
+      expect(post).toHaveBeenCalledWith('/auth/verify-email', {
+        token: 'raw-token',
+        password: 'chosen-at-confirmation',
+      }),
     );
     await waitFor(() => expect(screen.getByText(/address confirmed/i)).not.toBeNull());
-    expect(screen.getByText(/account is fully set up/i)).not.toBeNull();
-    expect(refreshProfile).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/password you just chose/i)).not.toBeNull();
   });
 
-  it('explains a link that no longer works', async () => {
+  it('refreshes a signed-in profile after confirming', async () => {
+    auth.user = { id: 3, emailVerified: false };
+    post.mockResolvedValue({ data: { message: 'Email confirmed.' } });
+    refreshProfile.mockResolvedValue({});
+
+    renderAt('/verify-email?token=raw-token');
+    choosePassword();
+
+    await waitFor(() => expect(refreshProfile).toHaveBeenCalledTimes(1));
+  });
+
+  it('explains a link that no longer works and offers a fresh one', async () => {
     post.mockRejectedValue({
       response: { data: { message: 'This confirmation link is invalid or has expired.' } },
     });
 
     renderAt('/verify-email?token=stale-token');
+    choosePassword();
 
     await waitFor(() => expect(screen.getByText(/invalid or has expired/i)).not.toBeNull());
+    expect(screen.getByRole('button', { name: /send a new confirmation link/i })).not.toBeNull();
     expect(refreshProfile).not.toHaveBeenCalled();
   });
 

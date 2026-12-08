@@ -165,6 +165,8 @@ Key constraints worth knowing:
 - Claims include the user id (`sub`), email, role, and a `ver` token version.
 - Passwords are BCrypt hashes. Nothing reversible is stored.
 - Login is throttled per email: 5 failures lock for 15 minutes (both configurable).
+- An address with no account still pays a BCrypt comparison against a throwaway
+  hash, so response time does not reveal whether it exists.
 - Password change increments `token_version`, revoking every other session; the
   caller receives a fresh token.
 
@@ -193,6 +195,26 @@ All secrets come from environment variables or a git-ignored `.env`; none are in
 repository. `application.properties` only names them. This documentation never
 reproduces a secret value.
 
+### Headers, CSRF and dependencies
+
+- **CSRF is disabled on purpose.** No ambient cookie authenticates a request, so a
+  cross-site form cannot act as the user; every mutation needs the bearer token.
+  `X-Frame-Options: SAMEORIGIN` is kept so the H2 console can frame itself.
+- **Response headers** (CSP, HSTS, `nosniff`, referrer policy, permissions policy) live
+  in `deploy/security-headers.conf` and are included by `deploy/nginx.conf`. The
+  Tailscale Funnel demo serves `vite preview` directly and does not apply them; that
+  gap is recorded rather than hidden.
+- **The password hash never reaches JSON.** `User.passwordHash` is annotated
+  `@JsonIgnore` as a backstop to `UserDto`, and `UserJsonTest` fails if the field
+  appears in a serialised `User`.
+- **The H2 console is off unless opted in.** `application-h2.properties` defaults
+  `spring.h2.console.enabled` to `${H2_CONSOLE_ENABLED:false}` and disables remote
+  access, so a local profile cannot publish a database console on the network.
+- **Framework versions are pinned.** Spring Framework 6.2.19 is set through
+  `<spring-framework.version>` (CVE-2025-22233, CVE-2025-41242 and CVE-2026-41843 are
+  fixed from 6.2.7, 6.2.10 and 6.2.19), and the production dependency set reports no
+  advisories under `npm audit --omit=dev`.
+
 ## 2.7 Consistency and concurrency
 
 The deployment assumes **one backend instance**. Several guards are in-memory and
@@ -202,6 +224,7 @@ would need an external store before horizontal scaling:
 | --- | --- | --- |
 | Login lockout | `LoginAttemptService` | Cheap, per-email; losing it on restart only shortens a lockout. |
 | Password-reset and verification throttles | `PasswordResetService`, `EmailVerificationService` | Per-email rolling window; a restart resets the window. |
+| Public-endpoint per-IP limits | `IpRateLimiter` | 20 sign-ups, confirmation requests, confirmation redemptions, reset requests and reset redemptions per client address per rolling hour; a restart resets the window. |
 | AI hourly/daily quota | `AiQuotaService` | Must be fast and must not consume a DB connection per AI call. |
 | Viva concurrency permit | `VivaService` | Bounds simultaneous expensive calls (default 4). |
 | Recent server errors | `ErrorLogService` | Bounded ring buffer for the admin console. |
@@ -275,6 +298,12 @@ operator-facing switches. Secret values are intentionally omitted.
 | `RESEND_API_KEY` | secret | Resend API key. |
 | `RESET_MAX_PER_HOUR` | `3` | Per-email reset requests per rolling hour. |
 | `VERIFICATION_MAX_PER_HOUR` | `3` | Per-email verification resends per hour. |
+| `RATE_LIMIT_WINDOW_MINUTES` | `60` | Window for the per-client-address limits below. |
+| `RATE_LIMIT_REGISTER_PER_IP` | `20` | Sign-ups one client address may start per window. |
+| `RATE_LIMIT_VERIFICATION_REQUESTS_PER_IP` | `20` | Public confirmation requests per client address per window. |
+| `RATE_LIMIT_RESET_REQUESTS_PER_IP` | `20` | Public reset requests per client address per window. |
+| `RATE_LIMIT_VERIFICATION_CONFIRMS_PER_IP` | `20` | Confirmation-link redemptions per client address per window. |
+| `RATE_LIMIT_RESET_CONFIRMS_PER_IP` | `20` | Reset-link redemptions per client address per window. |
 | `EMAIL_ALLOW_REAL_DELIVERY` | `false` | Lets a test profile use SMTP or Resend; without it an explicit `smtp`/`resend` choice fails startup. |
 | `EMAIL_BLOCK_TEST_RECIPIENTS` | `true` | Logs messages to `questlearn.dev`, the RFC 2606 examples and the `.test`/`.invalid` addresses instead of sending them. |
 

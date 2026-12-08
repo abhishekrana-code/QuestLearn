@@ -171,12 +171,12 @@ needed, and pick a status code. All paths are under `/api/v1` (declared per clas
 
 | Method | Path | Behaviour |
 | --- | --- | --- |
-| `register` | `POST /register` | Creates an unconfirmed account; returns the same neutral message for a new or existing address and starts no session. Public. |
+| `register` | `POST /register` | Parks an unconfirmed account with no usable password; returns the same neutral message for a new or existing address and starts no session. Public. |
 | `login` | `POST /login` | Verifies credentials and a confirmed address; a failure of either is the same 401. Returns a token and the user. Public. |
 | `me` | `GET /me` | Current user from the token. |
 | `requestPasswordReset` | `POST /password-reset/request` | Always accepts; sends a link only for a real account. Public. |
 | `confirmPasswordReset` | `POST /password-reset/confirm` | Redeems a one-time token and sets the new password. Public. |
-| `verifyEmail` | `POST /verify-email` | Redeems a verification token. Public (the link may be opened signed out). |
+| `verifyEmail` | `POST /verify-email` | Redeems a verification token and sets the password its holder chose. Public (the link may be opened signed out). |
 | `requestEmailVerification` | `POST /verify-email/request` | Neutral public resend by email for an unconfirmed account, rate-limited. |
 | `resendEmailVerification` | `POST /verify-email/resend` | Re-issues a link for the signed-in account, rate-limited. |
 | `changePassword` | `PATCH /password` | Requires the current password; revokes other sessions; returns a fresh token. |
@@ -323,7 +323,7 @@ needed, and pick a status code. All paths are under `/api/v1` (declared per clas
 
 | Function | What it does |
 | --- | --- |
-| `register(RegisterRequest)` | Resolves the role (default `STUDENT`), rejects `ADMIN`, enforces the instructor/student invite code, normalises the email, hashes the password, silently ignores a duplicate, stores an unconfirmed account and issues a verification link. Returns nothing. |
+| `register(RegisterRequest)` | Resolves the role (default `STUDENT`), rejects `ADMIN`, enforces the instructor/student invite code, normalises the email, and parks an unconfirmed account carrying an unusable placeholder password. Silently ignores a confirmed address and replaces an unconfirmed one (killing its link). Issues a verification link and returns nothing; the credential is chosen when that link is redeemed. |
 | `login(LoginRequest)` | Checks the lockout, finds the user, compares the hash, records failure/success, returns a token. The same message is used for unknown email and wrong password. |
 | `changePassword(principal, request)` | Verifies the current password, refuses reuse, hashes the new one, bumps `tokenVersion`, returns a fresh token. |
 | `setDeadlineEmails(principal, enabled)` | Writes `notify_deadlines` and returns the user. |
@@ -662,7 +662,7 @@ The HTTP boundary to the separate VerityAI service.
 | `issue(User)` | Invalidates previous tokens, mints a raw token, stores only its SHA-256 hash with expiry, sends the link. Returns whether delivery was configured/accepted. |
 | `request(email)` | Public resend: neutral for every address, mails only an unconfirmed account, keeps the older link if delivery fails. |
 | `resend(principal)` | Rate-limited per email; refuses an already-verified account; issues again. |
-| `verify(rawToken)` | Finds by hash, rejects used/expired, claims it atomically, marks the user verified. |
+| `verify(rawToken, password)` | Finds by hash, rejects used/expired and a token for an already confirmed account, claims it atomically, installs the password chosen by the link holder, marks the user verified and clears any login lockout. |
 | `allowRequest(email)` | Rolling one-hour per-email counter. |
 | `invalidToken()` | The one user-facing error for any bad token. |
 
@@ -686,6 +686,21 @@ The HTTP boundary to the separate VerityAI service.
 | `pruneExpired(now)` | Drops expired locks and idle entries. |
 | `key(String email)` | Normalised email key. |
 | `Attempt` (record) | Failures, lock expiry, last failure. |
+
+### `IpRateLimiter`
+
+| Function | What it does |
+| --- | --- |
+| `assertAllowed(action, clientAddress)` | 429 once that address has used its rolling window for the action; called by `AuthController` before the endpoint does any work. |
+| `Action` | `REGISTER`, `VERIFY_EMAIL_REQUEST`, `PASSWORD_RESET_REQUEST`; each has its own counter and refusal message. |
+| `allow(action, address)` | Drops hits older than the window, refuses at the ceiling, otherwise records the hit. In memory, bounded to 20k keys. |
+
+### `ClientAddresses`
+
+| Function | What it does |
+| --- | --- |
+| `resolve(request)` | The TCP peer, unless it is loopback/private (the bundled nginx), in which case the rightmost `X-Forwarded-For` literal, then `X-Real-IP`. |
+| `isLocalPeer(address)` | Loopback, site-local, link-local or unspecified. A public peer's forwarded header is ignored, so a direct client cannot pick its own bucket. |
 
 ### `MailService`
 

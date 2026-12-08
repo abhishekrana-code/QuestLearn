@@ -62,7 +62,7 @@ frontend, end-to-end flows, the API, and how to run and test it — start at
 | :--- | :--- |
 | **Frontend** | React 18 (Vite), Tailwind CSS, Framer Motion, Lottie-React, Axios |
 | **State management** | React Context API (`AuthContext`, `GamificationContext`) |
-| **Backend** | Java 21, Spring Boot 3.4, Spring Security, Spring Data JPA (Hibernate 6) |
+| **Backend** | Java 21, Spring Boot 3.4.5, Spring Framework 6.2.19 (CVE-patched), Spring Security, Spring Data JPA (Hibernate 6) |
 | **Database** | PostgreSQL 15+ (relational + `JSONB` for dynamic quiz payloads) |
 | **Authentication** | Stateless JWT (jjwt 0.12) + BCrypt password hashing |
 | **Build tools** | Apache Maven (`pom.xml`), npm |
@@ -125,6 +125,9 @@ are created automatically in `questlearn-backend/data/`:
 cd questlearn-backend
 mvn spring-boot:run -Dspring-boot.run.profiles=h2
 ```
+
+The H2 console is **off by default**; start with `H2_CONSOLE_ENABLED=true` if you want
+`/h2-console` on a trial database.
 
 ### 2. Backend
 
@@ -478,7 +481,7 @@ All routes are under `/api/v1`. Protected routes need `Authorization: Bearer <to
 | `GET` | `/auth/me` | authenticated | Live XP / level / streak |
 | `POST` | `/auth/password-reset/request` | public | Start a reset; always the same 202 answer |
 | `POST` | `/auth/password-reset/confirm` | public | Redeem a reset token and set the new password |
-| `POST` | `/auth/verify-email` | public | Confirm an address using the link token |
+| `POST` | `/auth/verify-email` | public | Confirm an address and choose its password (`{"token": …, "password": …}`) |
 | `POST` | `/auth/verify-email/request` | public | Ask for a new confirmation link; always the same 202 answer |
 | `POST` | `/auth/verify-email/resend` | authenticated | Send a fresh confirmation link to your own address |
 | `PATCH` | `/auth/password` | authenticated | Change your own password (returns a fresh token) |
@@ -499,7 +502,9 @@ registered. For a real account the backend mints a 32-byte token, stores only it
   stops working.
 - Redeeming one bumps the account's token version, which signs out every session opened before
   the reset. XP, progress and streaks are untouched, and the account's login lockout is cleared.
-- Requests are capped at 3 per address per rolling hour (`RESET_MAX_PER_HOUR`).
+- Requests are capped at 3 per address per rolling hour (`RESET_MAX_PER_HOUR`), and at
+  20 per client address (`RATE_LIMIT_RESET_REQUESTS_PER_IP`). Redeeming a link is
+  counted separately, at 20 attempts per client address (`RATE_LIMIT_RESET_CONFIRMS_PER_IP`).
 
 Mail is optional. With no provider configured the link is written to the server log
 at `WARN`, which is how a local demo or a school without a mail server can hand it
@@ -514,18 +519,32 @@ the default `auto` uses Resend when `RESEND_API_KEY` is set, SMTP when `MAIL_HOS
 is set, and otherwise writes the message to the server log. Asking for a provider
 that is not configured fails at startup rather than silently dropping mail.
 
-A new sign-up gets a confirmation link and no session. **Sign-in is refused until
-the link is opened**, and the refusal is the same `401 Invalid email or password` as
-a wrong password, so registering an address cannot reveal whether it already had an
-account. The link carries a 32-byte token; only its SHA-256 hash is stored in
-`email_verification_tokens`, it expires after 48 hours (`VERIFICATION_TOKEN_HOURS`),
-and redeeming it claims the row with a conditional `UPDATE` so it works once.
+A new sign-up gets a confirmation link and no session. **No password is accepted at
+sign-up, and none is stored**: the form only parks the profile, and the unconfirmed
+account carries an unusable placeholder hash until the address is confirmed. That
+closes the pre-registration takeover, where someone signs a victim's address up with
+a password of their own and the victim's click on the confirmation link would
+otherwise hand them the account. The emailed link is where its holder chooses the
+password, so the credential always belongs to whoever can read the inbox.
+
+**Sign-in is refused until the link is opened**, and the refusal is the same `401
+Invalid email or password` as a wrong password, so registering an address cannot
+reveal whether it already had an account. A sign-in for an address with no account
+still runs a BCrypt comparison against a throwaway hash, so the response time does
+not reveal it either. The link carries a 32-byte token; only its
+SHA-256 hash is stored in `email_verification_tokens`, it expires after 48 hours
+(`VERIFICATION_TOKEN_HOURS`), and redeeming it claims the row with a conditional
+`UPDATE` so it works once. An unconfirmed row belongs to nobody yet, so the newest
+sign-up for an address replaces the earlier one and the older link stops working;
+a confirmed address is never touched.
 
 An unconfirmed learner who lost the link can ask for another from `/verify-email`.
 The public `POST /auth/verify-email/request` always answers the same 202, mails only
 an existing unconfirmed account, and applies the same 3-per-hour limit
-(`VERIFICATION_MAX_PER_HOUR`) to every address, so neither the reply nor the 429 can
-probe who is registered. Only a delivered link supersedes the older one; a delivery
+(`VERIFICATION_MAX_PER_HOUR`) to every address plus 20 an hour per client address
+(`RATE_LIMIT_VERIFICATION_REQUESTS_PER_IP`), so neither the reply nor the 429 can
+probe who is registered. Redeeming a link is capped apart from asking for one,
+at 20 attempts per client address (`RATE_LIMIT_VERIFICATION_CONFIRMS_PER_IP`). Only a delivered link supersedes the older one; a delivery
 failure leaves the existing link working. The authenticated resend still reports a
 **502** when the transport rejects the message, because that caller is already known.
 
@@ -541,8 +560,9 @@ accounts are verified, so nobody is locked out of an address they never had a wa
 confirm.
 
 The `/verify-email?token=…` page works signed in or signed out; the link is the
-proof. A used, superseded or expired token gets the same 400 with a fresh-link hint,
-so the response cannot be used to probe which state it was in.
+proof. It asks for the password the account will use and posts it with the token.
+A used, superseded or expired token gets the same 400 with a fresh-link hint, so the
+response cannot be used to probe which state it was in.
 
 ### Courses & nodes
 
@@ -784,6 +804,14 @@ cd questlearn-backend && mvn -B -DskipTests package
 # Frontend: production bundle
 cd questlearn-frontend && npm run build
 ```
+
+Current suite sizes, measured on this repository:
+
+| Suite | Command | Size |
+| :--- | :--- | :--- |
+| Backend | `mvn test` in `questlearn-backend` | 276 tests across 33 classes; the 74 PostgreSQL integration tests skip without `IT_DB_URL` |
+| Frontend | `npm test` in `questlearn-frontend` | 58 tests across 12 Vitest files |
+| Browser | `npm run test:e2e` | 23 tests across 6 Playwright specs |
 
 ### Browser suite (Playwright)
 

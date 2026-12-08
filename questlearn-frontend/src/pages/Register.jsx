@@ -5,8 +5,6 @@ import {
   ArrowRight,
   Check,
   Compass,
-  Eye,
-  EyeOff,
   GraduationCap,
   ShieldCheck,
   Sparkles,
@@ -102,13 +100,11 @@ export default function Register() {
   const [form, setForm] = useState({
     name: '',
     email: '',
-    password: '',
     role: 'STUDENT',
     inviteCode: '',
   });
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -121,7 +117,7 @@ export default function Register() {
         state: {
           email: form.email,
           notice:
-            'If that email is new, a confirmation link is on its way. Confirm it before signing in.',
+            'If that email is new, a confirmation link is on its way. It confirms your address and lets you choose your password.',
         },
       });
     } catch (registerError) {
@@ -144,7 +140,7 @@ export default function Register() {
           Join QuestLearn
         </h2>
         <p className="mt-1.5 text-[13px] leading-6 text-fg-muted">
-          A few details, then you are on your way.
+          A few details, then a link in your inbox sets you up.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
@@ -182,33 +178,6 @@ export default function Register() {
               value={form.email}
               onChange={(event) => setForm({ ...form, email: event.target.value })}
             />
-          </div>
-
-          <div>
-            <label className="label" htmlFor="password">
-              Password
-            </label>
-            <div className="relative">
-              <input
-                id="password"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                required
-                minLength={8}
-                className="field pr-11"
-                placeholder="At least 8 characters"
-                value={form.password}
-                onChange={(event) => setForm({ ...form, password: event.target.value })}
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((visible) => !visible)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-1 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-fg-subtle transition-colors hover:text-foreground"
-              >
-                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-              </button>
-            </div>
           </div>
 
           <div>
@@ -280,9 +249,13 @@ export default function Register() {
           )}
 
           <button type="submit" disabled={busy} className="btn-primary h-11 w-full text-[14px]">
-            {busy ? 'Creating account…' : 'Create account'}
+            {busy ? 'Sending the link…' : 'Send confirmation link'}
             {!busy && <ArrowRight size={15} />}
           </button>
+          <p className="text-[11px] leading-5 text-fg-subtle">
+            We will email you a link. Opening it confirms the address and lets you choose the
+            password you sign in with, so a password never travels before the address is confirmed.
+          </p>
         </form>
 
         <p className="mt-5 text-center text-[12px] text-fg-muted">

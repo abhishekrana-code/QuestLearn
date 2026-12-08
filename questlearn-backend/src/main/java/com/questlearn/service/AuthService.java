@@ -12,6 +12,7 @@ import com.questlearn.model.Role;
 import com.questlearn.model.User;
 import com.questlearn.repository.UserRepository;
 import com.questlearn.security.JwtUtil;
+import com.questlearn.security.OneTimeTokens;
 import com.questlearn.util.Emails;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -29,6 +30,11 @@ public class AuthService {
     private final JwtUtil jwtUtil;
     private final LoginAttemptService loginAttemptService;
     private final EmailVerificationService emailVerificationService;
+    /**
+     * BCrypt hash of a secret thrown away at startup. A sign-in for an address with
+     * no account is compared against this, so it costs the same work as a real one.
+     */
+    private final String timingDecoyHash;
     private final String instructorInviteCode;
     private final String studentInviteCode;
     private final boolean requireStudentCode;
@@ -46,11 +52,30 @@ public class AuthService {
         this.jwtUtil = jwtUtil;
         this.loginAttemptService = loginAttemptService;
         this.emailVerificationService = emailVerificationService;
+        this.timingDecoyHash = passwordEncoder.encode(OneTimeTokens.mint());
         this.instructorInviteCode = instructorInviteCode;
         this.studentInviteCode = studentInviteCode;
         this.requireStudentCode = requireStudentCode;
     }
 
+    /**
+     * Starts a sign-up: the profile is parked unconfirmed, and nothing more.
+     *
+     * <p>No credential is installed here. A password typed into this form was chosen
+     * by whoever filled it in, which is not necessarily the owner of the address —
+     * that is the pre-registration takeover: an attacker signs a victim up with a
+     * password of their own, the victim later opens the emailed link, and the
+     * account becomes usable with the attacker's password. Holding the credential
+     * back until the address is confirmed closes it: the account carries an
+     * unusable placeholder, and the confirmation link is the only thing that can
+     * install a real password, chosen by the person who opens it.</p>
+     *
+     * <p>A confirmed address is left untouched, and the answer is the same either
+     * way, so the endpoint still cannot be used to discover accounts. An unconfirmed
+     * row belongs to nobody yet, so the newest sign-up for it replaces the earlier
+     * one: a pre-registration cannot hold an address hostage, and its link stops
+     * working.</p>
+     */
     @Transactional
     public void register(RegisterRequest request) {
         // A missing role is the common case for a plain client, and STUDENT is the
@@ -68,29 +93,48 @@ public class AuthService {
         }
 
         String email = Emails.normalise(request.email());
-        // Hash before the existence check: a duplicate then costs the same as a
-        // fresh address, so the answer (and roughly the timing) cannot be used to
-        // discover which addresses already have an account.
-        String passwordHash = passwordEncoder.encode(request.password());
-        if (userRepository.existsByEmailIgnoreCase(email)) {
+        String name = request.name().trim();
+
+        User existing = userRepository.findByEmailIgnoreCase(email).orElse(null);
+        if (existing != null && existing.isEmailVerified()) {
+            // Never touch a confirmed account. An identical silent answer keeps this
+            // indistinguishable from a fresh sign-up.
             return;
         }
 
-        User user = User.builder()
-                .name(request.name().trim())
-                .email(email)
-                .passwordHash(passwordHash)
-                .role(role)
-                .totalXp(0)
-                .currentLevel(1)
-                .streakDays(0)
-                .emailVerified(false)
-                .build();
+        User user;
+        if (existing == null) {
+            user = User.builder()
+                    .name(name)
+                    .email(email)
+                    .role(role)
+                    .totalXp(0)
+                    .currentLevel(1)
+                    .streakDays(0)
+                    .emailVerified(false)
+                    .build();
+        } else {
+            // Unconfirmed means unclaimed: the latest sign-up owns the pending row.
+            user = existing;
+            user.setName(name);
+            user.setRole(role);
+        }
+        user.setPasswordHash(unusablePasswordHash());
         userRepository.save(user);
 
-        // Soft verification: the account already works, but a confirmation link
-        // goes out so the dashboard can stop reminding them.
+        // Confirm first, then sign in: the link proves the address and gives its
+        // owner the one place a password can be chosen.
         emailVerificationService.issue(user);
+    }
+
+    /**
+     * A hash no submitted password can satisfy. It is a real BCrypt value of a
+     * random secret that is thrown away immediately, so a login attempt against an
+     * unconfirmed account still costs a full verification (no timing shortcut) and
+     * can never succeed. Only redeeming the confirmation link replaces it.
+     */
+    private String unusablePasswordHash() {
+        return passwordEncoder.encode(OneTimeTokens.mint());
     }
 
     @Transactional(readOnly = true)
@@ -98,17 +142,24 @@ public class AuthService {
         String email = Emails.normalise(request.email());
         loginAttemptService.assertNotLocked(email);
 
-        User user = userRepository.findByEmailIgnoreCase(email)
-                .orElseThrow(() -> ApiException.unauthorized("Invalid email or password"));
+        User user = userRepository.findByEmailIgnoreCase(email).orElse(null);
+        if (user == null) {
+            // There is no hash to check, but the BCrypt work must still happen: an
+            // answer that returned in microseconds would tell an attacker the address
+            // has no account, which is exactly what the confirmation gate hides.
+            passwordEncoder.matches(request.password(), timingDecoyHash);
+            loginAttemptService.recordFailure(email);
+            throw ApiException.unauthorized("Invalid email or password");
+        }
 
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             loginAttemptService.recordFailure(email);
             throw ApiException.unauthorized("Invalid email or password");
         }
         // An unconfirmed address gets the same answer as a wrong password. A distinct
-        // message would tell an attacker whether the address they just registered was
-        // new (unconfirmed) or already existed (usually confirmed), which is the leak
-        // the confirmation gate is meant to close.
+        // message would tell an attacker whether an address they are probing is new
+        // (unconfirmed) or already exists (usually confirmed), which is the leak the
+        // confirmation gate is meant to close.
         if (!user.isEmailVerified()) {
             loginAttemptService.recordFailure(email);
             throw ApiException.unauthorized("Invalid email or password");
