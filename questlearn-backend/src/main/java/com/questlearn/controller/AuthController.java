@@ -58,8 +58,7 @@ public class AuthController {
     @Operation(summary = "Register a Student or Instructor account")
     public Map<String, String> register(@Valid @RequestBody RegisterRequest request,
                                         HttpServletRequest http) {
-        ipRateLimiter.assertAllowed(IpRateLimiter.Action.REGISTER,
-                ClientAddresses.resolve(http));
+        assertWithinLimit(IpRateLimiter.Action.REGISTER, http);
         authService.register(request);
         return Map.of("message",
                 "If that email is new, check your inbox: the link confirms your address "
@@ -89,8 +88,7 @@ public class AuthController {
                                                     HttpServletRequest http) {
         // The per-address throttle below cannot see an attacker cycling addresses, so
         // the caller's network gets its own ceiling too.
-        ipRateLimiter.assertAllowed(IpRateLimiter.Action.PASSWORD_RESET_REQUEST,
-                ClientAddresses.resolve(http));
+        assertWithinLimit(IpRateLimiter.Action.PASSWORD_RESET_REQUEST, http);
         passwordResetService.request(request.email());
         return Map.of("message",
                 "If that email belongs to an account, a reset link is on its way. "
@@ -109,8 +107,7 @@ public class AuthController {
     @Operation(summary = "Set a new password using a reset token")
     public void confirmPasswordReset(@Valid @RequestBody PasswordResetConfirmRequest request,
                                      HttpServletRequest http) {
-        ipRateLimiter.assertAllowed(IpRateLimiter.Action.PASSWORD_RESET_CONFIRM,
-                ClientAddresses.resolve(http));
+        assertWithinLimit(IpRateLimiter.Action.PASSWORD_RESET_CONFIRM, http);
         passwordResetService.confirm(request.token(), request.password());
     }
 
@@ -126,8 +123,7 @@ public class AuthController {
     @Operation(summary = "Confirm an email address and choose its password")
     public Map<String, String> verifyEmail(@Valid @RequestBody VerifyEmailRequest request,
                                            HttpServletRequest http) {
-        ipRateLimiter.assertAllowed(IpRateLimiter.Action.VERIFY_EMAIL_CONFIRM,
-                ClientAddresses.resolve(http));
+        assertWithinLimit(IpRateLimiter.Action.VERIFY_EMAIL_CONFIRM, http);
         emailVerificationService.verify(request.token(), request.password());
         return Map.of("message", "Email confirmed. Sign in with the password you just chose.");
     }
@@ -142,8 +138,7 @@ public class AuthController {
     @Operation(summary = "Request a new confirmation link for an unconfirmed address")
     public Map<String, String> requestEmailVerification(
             @Valid @RequestBody EmailVerificationRequest request, HttpServletRequest http) {
-        ipRateLimiter.assertAllowed(IpRateLimiter.Action.VERIFY_EMAIL_REQUEST,
-                ClientAddresses.resolve(http));
+        assertWithinLimit(IpRateLimiter.Action.VERIFY_EMAIL_REQUEST, http);
         emailVerificationService.request(request.email());
         return Map.of("message",
                 "If that address belongs to an unconfirmed account, a new confirmation link is on its way. "
@@ -169,6 +164,11 @@ public class AuthController {
     public AuthResponse changePassword(@Valid @RequestBody ChangePasswordRequest request,
                                        @AuthenticationPrincipal AppUserPrincipal principal) {
         return authService.changePassword(principal, request);
+    }
+
+    /** Counts the call against the caller's network, before the endpoint does any work. */
+    private void assertWithinLimit(IpRateLimiter.Action action, HttpServletRequest http) {
+        ipRateLimiter.assertAllowed(action, ClientAddresses.resolve(http));
     }
 
     @PatchMapping("/notification-preferences")

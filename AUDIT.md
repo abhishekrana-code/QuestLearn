@@ -1,6 +1,6 @@
 # QuestLearn product audit
 
-**Date:** 13 November 2026 (last updated 4 December 2026)
+**Date:** 13 November 2026 (last updated 8 December 2026)
 **Auditor stance:** signed-in administrator testing the product as a school would.
 **Scope:** authentication, student learning flow, instructor authoring, admin moderation,
 accessibility, security posture, production profile, CI, and the deployment runbook.
@@ -206,8 +206,9 @@ inside the product. **All four P0 findings are now closed.**
    48-hour confirmation link; only its SHA-256 hash is stored, a resend supersedes
    the older link, and the dashboard carries a soft reminder with a resend button.
    Existing accounts and demo data were migrated as verified. An account can still
-   be created with an address the person does not own, but the product no longer
-   claims it is confirmed, and recovery will not silently go to an unproven inbox.
+   be parked for an address the person does not own, but it carries no usable
+   password and recovery will not silently go to an unproven inbox; the
+   pre-registration takeover is closed in the 8 December pass below.
 
 ### P2: later
 

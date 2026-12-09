@@ -805,14 +805,6 @@ cd questlearn-backend && mvn -B -DskipTests package
 cd questlearn-frontend && npm run build
 ```
 
-Current suite sizes, measured on this repository:
-
-| Suite | Command | Size |
-| :--- | :--- | :--- |
-| Backend | `mvn test` in `questlearn-backend` | 276 tests across 33 classes; the 74 PostgreSQL integration tests skip without `IT_DB_URL` |
-| Frontend | `npm test` in `questlearn-frontend` | 58 tests across 12 Vitest files |
-| Browser | `npm run test:e2e` | 23 tests across 6 Playwright specs |
-
 ### Browser suite (Playwright)
 
 Twenty-three browser tests across six specs drive the loops a real learner, teacher and

@@ -39,7 +39,7 @@ The root [`README.md`](../README.md) stays the quick-start. These pages are the 
 
 ```
 QuestLearn/
-├── questlearn-backend/     Spring Boot 3.4.5 · Java 21 · Maven · PostgreSQL 16
+├── questlearn-backend/     Spring Boot 3.4.5 · Spring Framework 6.2.19 · Java 21 · Maven · PostgreSQL 16
 │   ├── src/main/java/com/questlearn/
 │   │   ├── config/         startup, security, media, mail, scheduling
 │   │   ├── controller/     14 REST controllers
@@ -55,9 +55,9 @@ QuestLearn/
 │   ├── src/main/resources/
 │   │   ├── application.properties
 │   │   └── db/migration/   Flyway V1–V17
-│   └── src/test/java/      unit + PostgreSQL integration tests
+│   └── src/test/java/      unit + PostgreSQL integration tests (303 tests, 37 classes)
 ├── questlearn-frontend/    React 18 · Vite 8 · Tailwind 3 · React Router 7
-│   ├── src/
+│   ├── src/                12 Vitest files (59 tests) sit beside their sources
 │   │   ├── components/     auth, common, deadlines, gamification, quiz, skilltree, studio, viva
 │   │   ├── context/        auth, gamification, theme
 │   │   ├── hooks/          auto-retry, dialog focus
