@@ -224,10 +224,15 @@ would need an external store before horizontal scaling:
 | --- | --- | --- |
 | Login lockout | `LoginAttemptService` | Cheap, per-email; losing it on restart only shortens a lockout. |
 | Password-reset and verification throttles | `PasswordResetService`, `EmailVerificationService` | Per-email rolling window; a restart resets the window. |
-| Public-endpoint per-IP limits | `IpRateLimiter` | 20 sign-ups, confirmation requests, confirmation redemptions, reset requests and reset redemptions per client address per rolling hour; a restart resets the window. |
+| Public-endpoint per-IP limits | `IpRateLimiter` | 20 sign-ups, confirmation requests, confirmation redemptions, reset requests and reset redemptions per client address per rolling hour; shared through Redis when `RATE_LIMIT_REDIS_ENABLED=true`, otherwise kept per process, where a restart resets the window. |
 | AI hourly/daily quota | `AiQuotaService` | Must be fast and must not consume a DB connection per AI call. |
 | Viva concurrency permit | `VivaService` | Bounds simultaneous expensive calls (default 4). |
 | Recent server errors | `ErrorLogService` | Bounded ring buffer for the admin console. |
+
+The per-address auth limits are the one guard that can already run on more than one
+instance: with `RATE_LIMIT_REDIS_ENABLED=true` their windows live in Redis, so every
+instance refuses at the same 21st call. With it false the counters stay in process,
+which is correct for the single-instance deployment described here.
 
 Database-level consistency is protected by transactions and unique constraints, not
 by optimistic locking. Two simultaneous completions of the same node can both read
@@ -305,6 +310,7 @@ operator-facing switches. Secret values are intentionally omitted.
 | `RATE_LIMIT_VERIFICATION_RESENDS_PER_IP` | `20` | Confirmation resends by a signed-in account per client address per window. |
 | `RATE_LIMIT_VERIFICATION_CONFIRMS_PER_IP` | `20` | Confirmation-link redemptions per client address per window. |
 | `RATE_LIMIT_RESET_CONFIRMS_PER_IP` | `20` | Reset-link redemptions per client address per window. |
+| `RATE_LIMIT_REDIS_ENABLED` | `false` | Keeps those windows in Redis, so several instances count one shared budget. `REDIS_HOST`, `REDIS_PORT` and `REDIS_PASSWORD` point at it. |
 | `EMAIL_ALLOW_REAL_DELIVERY` | `false` | Lets a test profile use SMTP or Resend; without it an explicit `smtp`/`resend` choice fails startup. |
 | `EMAIL_BLOCK_TEST_RECIPIENTS` | `true` | Logs messages to `questlearn.dev`, the RFC 2606 examples and the `.test`/`.invalid` addresses instead of sending them. |
 

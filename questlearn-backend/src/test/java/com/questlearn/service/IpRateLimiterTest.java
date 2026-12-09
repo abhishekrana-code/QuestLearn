@@ -120,6 +120,22 @@ class IpRateLimiterTest {
     }
 
     @Test
+    void twoLimitersOverOneStoreShareOneBudget() {
+        // The property the Redis store adds: a second instance counts the same window
+        // instead of giving the same address a fresh one.
+        InMemoryRateLimitStore shared = new InMemoryRateLimitStore(20_000);
+        IpRateLimiter first = new IpRateLimiter(shared, 60, 2, 3, 2, 2, 4, 3);
+        IpRateLimiter second = new IpRateLimiter(shared, 60, 2, 3, 2, 2, 4, 3);
+
+        first.assertAllowed(Action.REGISTER, "203.0.113.10");
+        second.assertAllowed(Action.REGISTER, "203.0.113.10");
+
+        ApiException refused = assertThrows(ApiException.class,
+                () -> first.assertAllowed(Action.REGISTER, "203.0.113.10"));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, refused.getStatus());
+    }
+
+    @Test
     void theBucketUsedLongestAgoIsTheOneDropped() {
         IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 2, 4, 3, 2);
         bounded.assertAllowed(Action.REGISTER, "203.0.113.1");

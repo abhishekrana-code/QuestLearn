@@ -103,6 +103,13 @@
             <artifactId>flyway-database-postgresql</artifactId>
         </dependency>
 
+        <!-- Shared rate-limit counters. Only used when RATE_LIMIT_REDIS_ENABLED is true;
+             with it false the limiter keeps its windows in memory and needs no Redis. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
         <!-- /actuator/health so a load balancer or uptime monitor can check the app. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

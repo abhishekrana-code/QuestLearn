@@ -693,8 +693,9 @@ The HTTP boundary to the separate VerityAI service.
 | --- | --- |
 | `assertAllowed(action, clientAddress)` | 429 once that address has used its rolling window for the action; called by `AuthController` before the endpoint does any work. |
 | `Action` | `REGISTER`, `VERIFY_EMAIL_REQUEST`, `VERIFY_EMAIL_RESEND`, `VERIFY_EMAIL_CONFIRM`, `PASSWORD_RESET_REQUEST`, `PASSWORD_RESET_CONFIRM`; each has its own counter and refusal message. |
-| `allow(action, address)` | Drops hits older than the window, refuses at the ceiling, otherwise records the hit. In memory, bounded to 20k buckets. |
-| `dropOldestBuckets()` | At the bound, drops the bucket that has gone longest without a request (the rule is in its Javadoc). |
+| `allow(action, address)` | Asks the store for one hit: hits older than the window are dropped, the ceiling refuses, anything else is recorded. |
+| `RateLimitStore` | Where those counts live. `InMemoryRateLimitStore` keeps them in this process, bounded to 20k buckets. `RedisRateLimitStore` keeps one sorted set per action and address, scored by the Redis clock and checked in a single Lua script, so two instances cannot both allow the same last call. When Redis does not answer, the hit is counted in the local window and a warning is logged. |
+| `InMemoryRateLimitStore.dropOldestBuckets()` | At the bound, drops the bucket that has gone longest without a request (the rule is in its Javadoc). |
 
 ### `ClientAddresses`
 
