@@ -1,13 +1,19 @@
 package com.questlearn.controller;
 
+import com.questlearn.dto.AppUserPrincipal;
 import com.questlearn.exception.GlobalExceptionHandler;
+import com.questlearn.model.Role;
 import com.questlearn.service.AuthService;
 import com.questlearn.service.EmailVerificationService;
 import com.questlearn.service.IpRateLimiter;
 import com.questlearn.service.PasswordResetService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
@@ -21,8 +27,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The public endpoints answer 429 once one client address has used up its window,
- * and the refused request never reaches the service behind it.
+ * The public endpoints, and the signed-in confirmation resend, answer 429 once one
+ * client address has used up its window, and the refused request never reaches the
+ * service behind it.
  */
 class AuthControllerRateLimitTest {
 
@@ -30,7 +37,7 @@ class AuthControllerRateLimitTest {
     private final PasswordResetService passwordResetService = mock(PasswordResetService.class);
     private final EmailVerificationService emailVerificationService =
             mock(EmailVerificationService.class);
-    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 2, 2, 2, 2, 20_000);
+    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 2, 2, 2, 2, 2, 20_000);
 
     private MockMvc mvc;
 
@@ -40,7 +47,13 @@ class AuthControllerRateLimitTest {
                 emailVerificationService, limiter);
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .build();
+    }
+
+    @AfterEach
+    void clearSubject() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -126,6 +139,31 @@ class AuthControllerRateLimitTest {
     }
 
     @Test
+    void resendsFromOneAddressAreCappedEvenForSignedInAccounts() throws Exception {
+        signIn("first@it.test");
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            mvc.perform(resend("198.51.100.7")).andExpect(status().isAccepted());
+        }
+
+        // A second account on the same network must not get a fresh budget, and the
+        // refused request must not reach the service, so nothing is mailed.
+        signIn("second@it.test");
+        mvc.perform(resend("198.51.100.7")).andExpect(status().isTooManyRequests());
+
+        verify(emailVerificationService, times(2)).resend(any());
+    }
+
+    @Test
+    void anotherAddressCanStillResendForItsOwnAccount() throws Exception {
+        signIn("first@it.test");
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            mvc.perform(resend("198.51.100.8")).andExpect(status().isAccepted());
+        }
+
+        mvc.perform(resend("198.51.100.9")).andExpect(status().isAccepted());
+    }
+
+    @Test
     void redeemingALinkDoesNotSpendTheRequestBudget() throws Exception {
         // The two halves of each flow are counted apart: a learner who mistyped a
         // confirmation and then asked for a new link is not locked out of either.
@@ -152,6 +190,17 @@ class AuthControllerRateLimitTest {
                 .with(remoteAddress(address))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"token\":\"" + token + "\",\"password\":\"correct-horse-1\"}");
+    }
+
+    private MockHttpServletRequestBuilder resend(String address) {
+        return post("/api/v1/auth/verify-email/resend").with(remoteAddress(address));
+    }
+
+    /** Signs the next request in as an unconfirmed account on the current subject. */
+    private static void signIn(String email) {
+        AppUserPrincipal principal = new AppUserPrincipal(7L, email, Role.STUDENT);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, java.util.List.of()));
     }
 
     private MockHttpServletRequestBuilder emailRequest(String path, String address, String email) {

@@ -147,13 +147,16 @@ public class AuthController {
 
     /**
      * Sends a fresh confirmation link to the signed-in account. Only an unconfirmed
-     * address may ask, and the per-account throttle keeps an inbox from being flooded.
+     * address may ask. The per-account throttle stops one inbox from being flooded,
+     * and the per-address window stops one network from cycling accounts to flood
+     * many inboxes; both are counted before any mail is sent.
      */
     @PostMapping("/verify-email/resend")
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(summary = "Resend the confirmation link to your own address")
     public Map<String, String> resendEmailVerification(
-            @AuthenticationPrincipal AppUserPrincipal principal) {
+            HttpServletRequest http, @AuthenticationPrincipal AppUserPrincipal principal) {
+        assertWithinLimit(IpRateLimiter.Action.VERIFY_EMAIL_RESEND, http);
         emailVerificationService.resend(principal);
         return Map.of("message", "A new confirmation link is on its way. It expires in "
                 + emailVerificationService.tokenTtlHours() + " hours.");

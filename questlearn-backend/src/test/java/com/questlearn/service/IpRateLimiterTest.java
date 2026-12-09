@@ -14,9 +14,10 @@ class IpRateLimiterTest {
 
     /**
      * Per address: two sign-ups, three confirmation requests, two confirmation
-     * redemptions, four reset requests and three reset redemptions.
+     * resends, two confirmation redemptions, four reset requests and three reset
+     * redemptions.
      */
-    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 3, 2, 4, 3, 20_000);
+    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 3, 2, 2, 4, 3, 20_000);
 
     @Test
     void signUpsFromOneAddressAreCapped() {
@@ -56,6 +57,12 @@ class IpRateLimiterTest {
         assertThrows(ApiException.class,
                 () -> limiter.assertAllowed(Action.VERIFY_EMAIL_REQUEST, "203.0.113.10"));
 
+        for (int attempt = 0; attempt < 2; attempt++) {
+            limiter.assertAllowed(Action.VERIFY_EMAIL_RESEND, "203.0.113.10");
+        }
+        assertThrows(ApiException.class,
+                () -> limiter.assertAllowed(Action.VERIFY_EMAIL_RESEND, "203.0.113.10"));
+
         for (int attempt = 0; attempt < 4; attempt++) {
             limiter.assertAllowed(Action.PASSWORD_RESET_REQUEST, "203.0.113.10");
         }
@@ -90,7 +97,7 @@ class IpRateLimiterTest {
 
     @Test
     void aFloodOfAddressesCannotGrowTheTablePastItsBound() {
-        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 4, 3, 5);
+        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 2, 4, 3, 5);
 
         for (int host = 1; host <= 200; host++) {
             int last = host;
@@ -101,7 +108,7 @@ class IpRateLimiterTest {
 
     @Test
     void aNewcomerIsServedWhileTheTableIsFull() {
-        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 4, 3, 2);
+        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 2, 4, 3, 2);
         bounded.assertAllowed(Action.REGISTER, "203.0.113.1");
         bounded.assertAllowed(Action.REGISTER, "203.0.113.2");
         assertEquals(2, bounded.trackedBuckets());
@@ -114,7 +121,7 @@ class IpRateLimiterTest {
 
     @Test
     void theBucketUsedLongestAgoIsTheOneDropped() {
-        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 4, 3, 2);
+        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 2, 4, 3, 2);
         bounded.assertAllowed(Action.REGISTER, "203.0.113.1");
         bounded.assertAllowed(Action.REGISTER, "203.0.113.1");
         assertThrows(ApiException.class,

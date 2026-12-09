@@ -302,6 +302,7 @@ operator-facing switches. Secret values are intentionally omitted.
 | `RATE_LIMIT_REGISTER_PER_IP` | `20` | Sign-ups one client address may start per window. |
 | `RATE_LIMIT_VERIFICATION_REQUESTS_PER_IP` | `20` | Public confirmation requests per client address per window. |
 | `RATE_LIMIT_RESET_REQUESTS_PER_IP` | `20` | Public reset requests per client address per window. |
+| `RATE_LIMIT_VERIFICATION_RESENDS_PER_IP` | `20` | Confirmation resends by a signed-in account per client address per window. |
 | `RATE_LIMIT_VERIFICATION_CONFIRMS_PER_IP` | `20` | Confirmation-link redemptions per client address per window. |
 | `RATE_LIMIT_RESET_CONFIRMS_PER_IP` | `20` | Reset-link redemptions per client address per window. |
 | `EMAIL_ALLOW_REAL_DELIVERY` | `false` | Lets a test profile use SMTP or Resend; without it an explicit `smtp`/`resend` choice fails startup. |

@@ -178,7 +178,7 @@ needed, and pick a status code. All paths are under `/api/v1` (declared per clas
 | `confirmPasswordReset` | `POST /password-reset/confirm` | Redeems a one-time token and sets the new password. Public. |
 | `verifyEmail` | `POST /verify-email` | Redeems a verification token and sets the password its holder chose. Public (the link may be opened signed out). |
 | `requestEmailVerification` | `POST /verify-email/request` | Neutral public resend by email for an unconfirmed account, rate-limited. |
-| `resendEmailVerification` | `POST /verify-email/resend` | Re-issues a link for the signed-in account, rate-limited. |
+| `resendEmailVerification` | `POST /verify-email/resend` | Re-issues a link for the signed-in account; limited per account and per client address. |
 | `changePassword` | `PATCH /password` | Requires the current password; revokes other sessions; returns a fresh token. |
 | `updateNotificationPreferences` | `PATCH /notification-preferences` | Toggles the deadline digest for the account. |
 
@@ -692,7 +692,7 @@ The HTTP boundary to the separate VerityAI service.
 | Function | What it does |
 | --- | --- |
 | `assertAllowed(action, clientAddress)` | 429 once that address has used its rolling window for the action; called by `AuthController` before the endpoint does any work. |
-| `Action` | `REGISTER`, `VERIFY_EMAIL_REQUEST`, `VERIFY_EMAIL_CONFIRM`, `PASSWORD_RESET_REQUEST`, `PASSWORD_RESET_CONFIRM`; each has its own counter and refusal message. |
+| `Action` | `REGISTER`, `VERIFY_EMAIL_REQUEST`, `VERIFY_EMAIL_RESEND`, `VERIFY_EMAIL_CONFIRM`, `PASSWORD_RESET_REQUEST`, `PASSWORD_RESET_CONFIRM`; each has its own counter and refusal message. |
 | `allow(action, address)` | Drops hits older than the window, refuses at the ceiling, otherwise records the hit. In memory, bounded to 20k buckets. |
 | `dropOldestBuckets()` | At the bound, drops the bucket that has gone longest without a request (the rule is in its Javadoc). |
 

@@ -36,6 +36,7 @@ public class IpRateLimiter {
 
         REGISTER("sign-up"),
         VERIFY_EMAIL_REQUEST("confirmation email"),
+        VERIFY_EMAIL_RESEND("confirmation resend"),
         VERIFY_EMAIL_CONFIRM("confirmation link"),
         PASSWORD_RESET_REQUEST("password reset"),
         PASSWORD_RESET_CONFIRM("reset link");
@@ -67,6 +68,7 @@ public class IpRateLimiter {
                          @Value("${questlearn.ratelimit.register-per-ip:20}") int registerLimit,
                          @Value("${questlearn.ratelimit.verification-requests-per-ip:20}") int verificationRequestLimit,
                          @Value("${questlearn.ratelimit.verification-confirms-per-ip:20}") int verificationConfirmLimit,
+                         @Value("${questlearn.ratelimit.verification-resends-per-ip:20}") int verificationResendLimit,
                          @Value("${questlearn.ratelimit.reset-requests-per-ip:20}") int resetRequestLimit,
                          @Value("${questlearn.ratelimit.reset-confirms-per-ip:20}") int resetConfirmLimit,
                          @Value("${questlearn.ratelimit.max-tracked-buckets:20000}") int maxTrackedBuckets) {
@@ -74,6 +76,7 @@ public class IpRateLimiter {
         this.limits = Map.of(
                 Action.REGISTER, Math.max(1, registerLimit),
                 Action.VERIFY_EMAIL_REQUEST, Math.max(1, verificationRequestLimit),
+                Action.VERIFY_EMAIL_RESEND, Math.max(1, verificationResendLimit),
                 Action.VERIFY_EMAIL_CONFIRM, Math.max(1, verificationConfirmLimit),
                 Action.PASSWORD_RESET_REQUEST, Math.max(1, resetRequestLimit),
                 Action.PASSWORD_RESET_CONFIRM, Math.max(1, resetConfirmLimit));
