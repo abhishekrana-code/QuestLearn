@@ -30,7 +30,7 @@ class AuthControllerRateLimitTest {
     private final PasswordResetService passwordResetService = mock(PasswordResetService.class);
     private final EmailVerificationService emailVerificationService =
             mock(EmailVerificationService.class);
-    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 2, 2, 2, 2);
+    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 2, 2, 2, 2, 20_000);
 
     private MockMvc mvc;
 

@@ -8,8 +8,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-client-address ceilings for the public endpoints that cost something even when
@@ -51,19 +52,24 @@ public class IpRateLimiter {
         }
     }
 
-    /** Keeps memory bounded if an attacker cycles through many addresses. */
-    private static final int MAX_TRACKED_KEYS = 20_000;
-
     private final Duration window;
     private final Map<Action, Integer> limits;
-    private final Map<String, Deque<Instant>> hits = new ConcurrentHashMap<>();
+    private final int maxTrackedBuckets;
+
+    /**
+     * Ordered by last use, so the head is the bucket that has gone longest without
+     * a request. That order is the whole of the bound; see {@link #dropOldestBuckets()}.
+     */
+    private final LinkedHashMap<String, Deque<Instant>> hits =
+            new LinkedHashMap<>(16, 0.75f, true);
 
     public IpRateLimiter(@Value("${questlearn.ratelimit.window-minutes:60}") long windowMinutes,
                          @Value("${questlearn.ratelimit.register-per-ip:20}") int registerLimit,
                          @Value("${questlearn.ratelimit.verification-requests-per-ip:20}") int verificationRequestLimit,
                          @Value("${questlearn.ratelimit.verification-confirms-per-ip:20}") int verificationConfirmLimit,
                          @Value("${questlearn.ratelimit.reset-requests-per-ip:20}") int resetRequestLimit,
-                         @Value("${questlearn.ratelimit.reset-confirms-per-ip:20}") int resetConfirmLimit) {
+                         @Value("${questlearn.ratelimit.reset-confirms-per-ip:20}") int resetConfirmLimit,
+                         @Value("${questlearn.ratelimit.max-tracked-buckets:20000}") int maxTrackedBuckets) {
         this.window = Duration.ofMinutes(Math.max(1, windowMinutes));
         this.limits = Map.of(
                 Action.REGISTER, Math.max(1, registerLimit),
@@ -71,6 +77,7 @@ public class IpRateLimiter {
                 Action.VERIFY_EMAIL_CONFIRM, Math.max(1, verificationConfirmLimit),
                 Action.PASSWORD_RESET_REQUEST, Math.max(1, resetRequestLimit),
                 Action.PASSWORD_RESET_CONFIRM, Math.max(1, resetConfirmLimit));
+        this.maxTrackedBuckets = Math.max(1, maxTrackedBuckets);
     }
 
     /** @throws ApiException 429 when this address has used up its window. */
@@ -86,13 +93,14 @@ public class IpRateLimiter {
     private boolean allow(Action action, String address) {
         Instant now = Instant.now();
         Instant cutoff = now.minus(window);
-        if (hits.size() > MAX_TRACKED_KEYS) {
-            pruneExpired(cutoff);
-        }
-
-        Deque<Instant> recent = hits.computeIfAbsent(action.name() + '|' + address,
-                ignored -> new ArrayDeque<>());
-        synchronized (recent) {
+        String key = action.name() + '|' + address;
+        synchronized (hits) {
+            Deque<Instant> recent = hits.get(key);
+            if (recent == null) {
+                recent = new ArrayDeque<>();
+                hits.put(key, recent);
+                dropOldestBuckets();
+            }
             while (!recent.isEmpty() && recent.peekFirst().isBefore(cutoff)) {
                 recent.pollFirst();
             }
@@ -104,12 +112,27 @@ public class IpRateLimiter {
         }
     }
 
-    private void pruneExpired(Instant cutoff) {
-        hits.entrySet().removeIf(entry -> {
-            Deque<Instant> recent = entry.getValue();
-            synchronized (recent) {
-                return recent.isEmpty() || recent.peekLast().isBefore(cutoff);
-            }
-        });
+    /**
+     * Keeps the map inside its bound by dropping the bucket that has gone longest
+     * without a request, until the size is back under the ceiling. This never turns
+     * a newcomer away: a new bucket takes the place of the oldest one instead of
+     * being refused. It also cannot drop a bucket that is still in use, because each
+     * request moves its own bucket to the most-recently-used end. The trade-off is
+     * that a flood of fresh addresses can drop an old bucket and so restart that
+     * address's budget before its window ends.
+     */
+    private void dropOldestBuckets() {
+        Iterator<Map.Entry<String, Deque<Instant>>> oldestFirst = hits.entrySet().iterator();
+        while (hits.size() > maxTrackedBuckets && oldestFirst.hasNext()) {
+            oldestFirst.next();
+            oldestFirst.remove();
+        }
+    }
+
+    /** Number of buckets held now; for tests. */
+    int trackedBuckets() {
+        synchronized (hits) {
+            return hits.size();
+        }
     }
 }

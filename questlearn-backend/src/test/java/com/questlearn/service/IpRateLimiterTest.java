@@ -5,6 +5,7 @@ import com.questlearn.service.IpRateLimiter.Action;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,7 +16,7 @@ class IpRateLimiterTest {
      * Per address: two sign-ups, three confirmation requests, two confirmation
      * redemptions, four reset requests and three reset redemptions.
      */
-    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 3, 2, 4, 3);
+    private final IpRateLimiter limiter = new IpRateLimiter(60, 2, 3, 2, 4, 3, 20_000);
 
     @Test
     void signUpsFromOneAddressAreCapped() {
@@ -85,5 +86,45 @@ class IpRateLimiterTest {
 
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, refused.getStatus());
         assertTrue(refused.getMessage().contains("confirmation link"));
+    }
+
+    @Test
+    void aFloodOfAddressesCannotGrowTheTablePastItsBound() {
+        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 4, 3, 5);
+
+        for (int host = 1; host <= 200; host++) {
+            int last = host;
+            assertDoesNotThrow(() -> bounded.assertAllowed(Action.REGISTER, "198.51.100." + last));
+            assertTrue(bounded.trackedBuckets() <= 5);
+        }
+    }
+
+    @Test
+    void aNewcomerIsServedWhileTheTableIsFull() {
+        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 4, 3, 2);
+        bounded.assertAllowed(Action.REGISTER, "203.0.113.1");
+        bounded.assertAllowed(Action.REGISTER, "203.0.113.2");
+        assertEquals(2, bounded.trackedBuckets());
+
+        // An attacker filling every bucket must not turn the next client away.
+        assertDoesNotThrow(() -> bounded.assertAllowed(Action.REGISTER, "203.0.113.3"));
+        assertDoesNotThrow(() -> bounded.assertAllowed(Action.PASSWORD_RESET_REQUEST, "203.0.113.4"));
+        assertEquals(2, bounded.trackedBuckets());
+    }
+
+    @Test
+    void theBucketUsedLongestAgoIsTheOneDropped() {
+        IpRateLimiter bounded = new IpRateLimiter(60, 2, 3, 2, 4, 3, 2);
+        bounded.assertAllowed(Action.REGISTER, "203.0.113.1");
+        bounded.assertAllowed(Action.REGISTER, "203.0.113.1");
+        assertThrows(ApiException.class,
+                () -> bounded.assertAllowed(Action.REGISTER, "203.0.113.1"));
+
+        // Two later arrivals push out the address that has been quiet the longest.
+        bounded.assertAllowed(Action.REGISTER, "203.0.113.2");
+        bounded.assertAllowed(Action.REGISTER, "203.0.113.3");
+        assertEquals(2, bounded.trackedBuckets());
+
+        assertDoesNotThrow(() -> bounded.assertAllowed(Action.REGISTER, "203.0.113.1"));
     }
 }
